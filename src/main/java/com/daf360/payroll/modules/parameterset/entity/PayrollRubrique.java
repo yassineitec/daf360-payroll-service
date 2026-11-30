@@ -34,11 +34,6 @@ public class PayrollRubrique {
     @Column(name = "calc_mode", nullable = false, length = 30)
     private String calcMode;  // FIXE_MENSUEL|FIXE_JOURNALIER|POURCENTAGE_BRUT|POURCENTAGE_CHARGES|POURCENTAGE_PLAFONNE|FORMULE|NET_GARANTI
 
-    /** NET_GARANTI only: part of the guaranteed net ({@link #amount}) exempt from EMPLOYEE CNSS
-     *  (Tunisian meal voucher: 176 of 198). Null = nothing exempt. See PayrollSimulatorService. */
-    @Column(name = "cnss_ee_exempt_amount", precision = 18, scale = 4)
-    private BigDecimal cnssEeExemptAmount;
-
     @Column(name = "amount", precision = 18, scale = 4)
     private BigDecimal amount;
 

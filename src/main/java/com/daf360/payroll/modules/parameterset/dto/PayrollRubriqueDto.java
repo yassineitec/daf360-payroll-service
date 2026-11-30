@@ -24,7 +24,5 @@ public record PayrollRubriqueDto(
         String formulaExpression,
         /** Evaluation order; lower-order rubriques run first and are referenceable by later FORMULE rubriques. */
         Integer displayOrder,
-        OffsetDateTime createdAt,
-        /** NET_GARANTI only: part of the guaranteed net exempt from employee CNSS. */
-        BigDecimal cnssEeExemptAmount
+        OffsetDateTime createdAt
 ) {}

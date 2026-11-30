@@ -12,7 +12,7 @@ import java.util.Map;
  * Lines stored in {@code simulation_results.rubriques_applied} (JSON), shared by the individual
  * and cohort simulations: ordinary pay items with their amount, then « net garanti » items (meal
  * voucher) whose {@code amount} is the gross added to the salary, with the gross-up breakdown
- * ({@code net}, {@code irppPart}, {@code employerCnssPart}, {@code employeeCnssPart}).
+ * ({@code net}, {@code irppPart}, {@code cssPart}).
  */
 final class SimulationRubriqueLines {
 
@@ -27,12 +27,10 @@ final class SimulationRubriqueLines {
         });
         result.netGarantiLines().forEach(l -> {
             Map<String, Object> m = base(l.rubrique());
-            m.put("amount",           l.gross());
-            m.put("net",              l.net());
-            m.put("cnssEeExempt",     l.cnssEeExempt());
-            m.put("irppPart",         l.irppPart());
-            m.put("employerCnssPart", l.employerCnssPart());
-            m.put("employeeCnssPart", l.employeeCnssPart());
+            m.put("amount",   l.gross());
+            m.put("net",      l.net());
+            m.put("irppPart", l.irppPart());
+            m.put("cssPart",  l.cssPart());
             lines.add(m);
         });
         return lines;

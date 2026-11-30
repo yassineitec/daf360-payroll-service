@@ -15,19 +15,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 /**
- * Tunisian meal voucher (« ticket restaurant »), rule validated by the payroll team 2026-11-30:
+ * Tunisian meal voucher (« ticket restaurant »), rule read from the ARX payslips:
  * <pre>
- *   TR net 198, of which 176 exempt from employee CNSS
- *   Gross TR = 198 + (1) IRPP on 198 + (2) employer CNSS on 198 + (3) employee CNSS on (198 - 176)
+ *   Gross TR = smallest G with  G − ΔIRPP(G) − ΔCSS(G) = 198
+ *   no CNSS on G · G fully taxable · the 198 (paid in vouchers) withheld from the cash net
  * </pre>
- * Base case = the reference worksheet vector of {@link PayrollSimulatorServiceTunisiaConfigTest}
- * (gross 3000, single: taxable 2709.60, IRPP 535.0233, CSS 12.715, net 2161.8617). Expected
- * values below are computed by hand from the bracket table:
- * <ul>
- *   <li>(1) taxable 2907.60 → annual base 32 892 → IRPP 600.3633, minus 535.0233 = 65.3400</li>
- *   <li>(2) 198 × 16.57 % = 32.8086 &nbsp; (3) 22 × 9.68 % = 2.1296</li>
- *   <li>Gross TR = 298.2782 &nbsp; CSS on the new base 13.705 (+0.99, not part of (1))</li>
- * </ul>
+ * Reference case = a real July 2026 payslip (single, CDI): salary gross without voucher
+ * 1514.755, CNSS 146.628, cash net 1200. The payroll software's own IRPP differs from the
+ * standard monthly barème, so the expected voucher gross (≈ 256.99) is ours, not the payslip's.
  */
 class PayrollSimulatorServiceNetGarantiTest {
 
@@ -61,7 +56,7 @@ class PayrollSimulatorServiceNetGarantiTest {
         return List.of(
                 rate("CNSS", "0.0968", "0.1657", "GROSS"),
                 rate("CSS", "0.005", "0", "TAXABLE_BASE2"),
-                // Accident du travail: employer side, but NOT part of (2) — the rule says CNSS only.
+                // Employer-only charge: never applied to the voucher (no social charge on it).
                 rate("ACCIDENT_TRAVAIL_ER", "0", "0.01", "GROSS"));
     }
 
@@ -77,88 +72,97 @@ class PayrollSimulatorServiceNetGarantiTest {
         return r;
     }
 
-    private static PayrollRubrique ticketResto(String net, String exempt) {
+    private static PayrollRubrique ticketResto(String net) {
         PayrollRubrique r = new PayrollRubrique();
         r.setCode("TICKETS_RESTO");
         r.setLabelFr("Tickets restaurant");
         r.setNature("AVANTAGE");
         r.setCalcMode(PayrollSimulatorService.CALC_MODE_NET_GARANTI);
         r.setAmount(new BigDecimal(net));
-        r.setCnssEeExemptAmount(exempt == null ? null : new BigDecimal(exempt));
         r.setDirection("CREDIT");
         r.setIsActive(true);
         return r;
     }
 
-    private PayrollSimulatorService.PayrollResult gross3000(List<PayrollRubrique> rubriques) {
-        return simulator.computeFromGross(new BigDecimal("3000"), ps, tunisiaRates(), List.of(), rubriques, "CDI", 22);
+    private PayrollSimulatorService.PayrollResult fromGross(String gross, List<PayrollRubrique> rubriques) {
+        return simulator.computeFromGross(new BigDecimal(gross), ps, tunisiaRates(), List.of(), rubriques, "CDI", 22);
     }
 
-    @Test
-    @DisplayName("Brut TR = 198 + IRPP sur 198 + CNSS employeur sur 198 + CNSS salarié sur 22")
-    void grossUp_breakdownMatchesTheRule() {
-        PayrollSimulatorService.PayrollResult r = gross3000(List.of(ticketResto("198", "176")));
+    private static final BigDecimal CENT = new BigDecimal("0.01");
 
-        assertThat(r.netGarantiLines()).hasSize(1);
+    @Test
+    @DisplayName("Bulletin de juillet : brut TR ≈ 256,99, pas de CNSS, net à payer inchangé (≈ 1 200)")
+    void payslipJuly_grossUpWithoutCnss() {
+        PayrollSimulatorService.PayrollResult base = fromGross("1514.755", List.of());
+        PayrollSimulatorService.PayrollResult r = fromGross("1514.755", List.of(ticketResto("198")));
+
         PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
-        assertThat(tr.net()).isEqualByComparingTo("198");
-        assertThat(tr.irppPart()).isEqualByComparingTo("65.3400");
-        assertThat(tr.employerCnssPart()).isEqualByComparingTo("32.8086");
-        assertThat(tr.employeeCnssPart()).isEqualByComparingTo("2.1296");
-        assertThat(tr.gross()).isEqualByComparingTo("298.2782");
+        assertThat(tr.gross()).isCloseTo(new BigDecimal("256.99"), within(CENT));
+        assertThat(r.gross()).isCloseTo(new BigDecimal("1771.745"), within(CENT));
+        // employee charges = CNSS on the salary only (payslip: 146.628) + CSS 7.313
+        assertThat(r.employeeCharges()).isCloseTo(new BigDecimal("153.941"), within(CENT));
+        assertThat(r.taxableBase()).isEqualByComparingTo(base.taxableBase().add(tr.gross()));
+        assertThat(r.irppAmount()).isCloseTo(new BigDecimal("219.833"), within(CENT));
+        // cash net = payslip's 1200 (before rounding), unchanged by the voucher
+        assertThat(base.netInHand()).isCloseTo(new BigDecimal("1199.97"), within(CENT));
+        assertThat(r.netInHand()).isCloseTo(base.netInHand(), within(new BigDecimal("0.05")));
     }
 
     @Test
-    @DisplayName("Totaux : brut + brut TR, net + 198 − hausse de CSS, coût chargé + brut TR")
+    @DisplayName("Le brut TR laisse exactement 198 après la hausse d'IRPP et de CSS")
+    void grossUp_keepsTheNet() {
+        for (String gross : List.of("800", "1514.755", "3000", "9000")) {
+            PayrollSimulatorService.NetGarantiLine tr = fromGross(gross, List.of(ticketResto("198")))
+                    .netGarantiLines().get(0);
+            BigDecimal kept = tr.gross().subtract(tr.irppPart()).subtract(tr.cssPart());
+            // the IRPP base is rounded up to the dinar, so the kept net can exceed 198 by a few millimes
+            assertThat(kept).as("gross %s", gross)
+                    .isGreaterThanOrEqualTo(new BigDecimal("198"))
+                    .isLessThan(new BigDecimal("198.05"));
+        }
+    }
+
+    @Test
+    @DisplayName("Totaux : brut + brut TR, 198 en retenue, charges patronales et CNSS inchangées")
     void grossUp_totals() {
-        PayrollSimulatorService.PayrollResult base = gross3000(List.of());
-        PayrollSimulatorService.PayrollResult r = gross3000(List.of(ticketResto("198", "176")));
+        PayrollSimulatorService.PayrollResult base = fromGross("3000", List.of());
+        PayrollSimulatorService.PayrollResult r = fromGross("3000", List.of(ticketResto("198")));
+        BigDecimal trGross = r.netGarantiLines().get(0).gross();
 
-        assertThat(r.gross()).isEqualByComparingTo("3298.2782");
-        assertThat(r.taxableBase()).isEqualByComparingTo("2907.6000");
-        assertThat(r.irppAmount()).isEqualByComparingTo("600.3633");
-        // CSS stays on the whole taxable base: 13.705 instead of 12.715 → net is 0.99 short of +198
-        assertThat(r.netInHand()).isEqualByComparingTo(base.netInHand().add(new BigDecimal("197.0100")));
-        assertThat(r.netInHand()).isEqualByComparingTo("2358.8717");
-        assertThat(r.loadedCost()).isEqualByComparingTo(base.loadedCost().add(new BigDecimal("298.2782")));
-        // Base salary charges are not recomputed on the TR gross (no CNSS on the 176 exempt part)
+        assertThat(r.gross()).isEqualByComparingTo(base.gross().add(trGross));
         assertThat(r.employerCharges()).isEqualByComparingTo(base.employerCharges());
-        // gross − employee deductions − IRPP = net (employer CNSS (2) is deducted from the TR gross)
-        assertThat(r.gross().subtract(r.employeeCharges()).subtract(r.irppAmount()))
-                .isEqualByComparingTo(r.netInHand());
+        assertThat(r.rubriquesDebit()).isEqualByComparingTo(base.rubriquesDebit().add(new BigDecimal("198")));
+        assertThat(r.loadedCost()).isEqualByComparingTo(base.loadedCost().add(trGross));
+        assertThat(r.netInHand()).isCloseTo(base.netInHand(), within(new BigDecimal("0.05")));
+        // gross − employee charges (CNSS + CSS) − IRPP − retenues = cash net
+        assertThat(r.gross().subtract(r.employeeCharges()).subtract(r.irppAmount()).subtract(r.rubriquesDebit()))
+                .isCloseTo(r.netInHand(), within(new BigDecimal("0.0002")));
     }
 
     @Test
-    @DisplayName("Net → brut : le net visé est celui du salaire, le ticket s'ajoute par-dessus")
-    void netToGross_targetsTheSalaryNet_voucherOnTop() {
-        PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("2161.8617"),
-                ps, tunisiaRates(), List.of(), List.of(ticketResto("198", "176")), "CDI", 22, false, 0);
+    @DisplayName("Net → brut : le net visé est le net à payer, le ticket s'ajoute par-dessus")
+    void netToGross_targetsTheCashNet_voucherOnTop() {
+        PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("1200"),
+                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0);
 
         assertThat(r.convergenceOk()).isTrue();
-        // base gross found = 3000 → reported gross = 3000 + 298.2782
-        assertThat(r.gross()).isCloseTo(new BigDecimal("3298.2782"), within(new BigDecimal("0.05")));
-        assertThat(r.netInHand()).isCloseTo(new BigDecimal("2358.8717"), within(new BigDecimal("0.05")));
-    }
-
-    @Test
-    @DisplayName("Sans montant exonéré, la CNSS salarié porte sur les 198")
-    void noExemptAmount_employeeCnssOnTheWholeNet() {
-        PayrollSimulatorService.NetGarantiLine tr = gross3000(List.of(ticketResto("198", null)))
-                .netGarantiLines().get(0);
-        assertThat(tr.employeeCnssPart()).isEqualByComparingTo("19.1664"); // 198 × 9.68 %
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("1200"), within(new BigDecimal("0.06")));
+        BigDecimal trGross = r.netGarantiLines().get(0).gross();
+        // salary gross found ≈ the July payslip's 1514.755
+        assertThat(r.gross().subtract(trGross)).isCloseTo(new BigDecimal("1514.755"), within(new BigDecimal("0.1")));
     }
 
     @Test
     @DisplayName("Rubrique inactive ou réservée à un autre contrat : aucun effet")
     void inactiveOrOtherContract_isIgnored() {
-        PayrollSimulatorService.PayrollResult base = gross3000(List.of());
+        PayrollSimulatorService.PayrollResult base = fromGross("3000", List.of());
 
-        PayrollRubrique inactive = ticketResto("198", "176");
+        PayrollRubrique inactive = ticketResto("198");
         inactive.setIsActive(false);
-        PayrollRubrique cddOnly = ticketResto("198", "176");
+        PayrollRubrique cddOnly = ticketResto("198");
         cddOnly.setContractTypes("CDD");
 
-        PayrollSimulatorService.PayrollResult r = gross3000(List.of(inactive, cddOnly));
+        PayrollSimulatorService.PayrollResult r = fromGross("3000", List.of(inactive, cddOnly));
         assertThat(r.netGarantiLines()).isEmpty();
         assertThat(r.gross()).isEqualByComparingTo(base.gross());
         assertThat(r.netInHand()).isEqualByComparingTo(base.netInHand());
@@ -167,7 +171,7 @@ class PayrollSimulatorServiceNetGarantiTest {
     @Test
     @DisplayName("Le ticket n'apparaît pas comme une rubrique ordinaire à 0")
     void voucherIsNotEvaluatedAsAnOrdinaryRubrique() {
-        PayrollSimulatorService.PayrollResult r = gross3000(List.of(ticketResto("198", "176")));
+        PayrollSimulatorService.PayrollResult r = fromGross("3000", List.of(ticketResto("198")));
         assertThat(r.evaluatedRubriques()).isEmpty();
     }
 }
