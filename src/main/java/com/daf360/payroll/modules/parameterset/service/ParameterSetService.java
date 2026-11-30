@@ -371,6 +371,7 @@ public class ParameterSetService {
             r.setIsActive(d.isActive() != null ? d.isActive() : true);
             r.setFormulaExpression(d.formulaExpression());
             r.setDisplayOrder(d.displayOrder() != null ? d.displayOrder() : 0);
+            r.setCnssEeExemptAmount(d.cnssEeExemptAmount());
             return r;
         }).toList();
         rubriqueRepo.saveAll(entities);
@@ -411,7 +412,8 @@ public class ParameterSetService {
                         r.getEmployerSharePct(), r.getEmployeeSharePct(),
                         r.getIsSubjectToSocialCharges(), r.getIsSubjectToIrpp(),
                         r.getDirection(), r.getContractTypes(), r.getIsActive(),
-                        r.getFormulaExpression(), r.getDisplayOrder(), r.getCreatedAt()))
+                        r.getFormulaExpression(), r.getDisplayOrder(), r.getCreatedAt(),
+                        r.getCnssEeExemptAmount()))
                 .toList();
 
         return new ParameterSetDto(

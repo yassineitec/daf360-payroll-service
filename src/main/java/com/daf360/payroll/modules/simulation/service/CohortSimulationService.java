@@ -5,7 +5,6 @@ import jakarta.persistence.EntityNotFoundException;
 
 import com.daf360.payroll.engine.FxSnapshotService;
 import com.daf360.payroll.engine.PayrollSimulatorService;
-import com.daf360.payroll.engine.TopologicalEvaluator;
 import com.daf360.payroll.modules.parameterset.entity.BenefitCatalogue;
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.PayrollRubrique;
@@ -128,7 +127,7 @@ public class CohortSimulationService {
             entity.setEmployeeCharges(calc.employeeCharges());
             entity.setEmployerCharges(calc.employerCharges());
             entity.setBenefitsApplied(serializeBenefits(benefits));
-            entity.setRubriquesApplied(serializeRubriques(calc.evaluatedRubriques()));
+            entity.setRubriquesApplied(serializeRubriques(calc));
             entity.setIterationsUsed(calc.iterationsUsed());
             entity.setConvergenceOk(calc.convergenceOk());
             entity.setCohortId(cohort.getId());
@@ -180,22 +179,9 @@ public class CohortSimulationService {
         }
     }
 
-    private String serializeRubriques(List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques) {
+    private String serializeRubriques(com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult result) {
         try {
-            return objectMapper.writeValueAsString(evaluatedRubriques.stream()
-                    .map(er -> {
-                        PayrollRubrique r = er.rubrique();
-                        java.util.HashMap<String, Object> m = new java.util.HashMap<>();
-                        m.put("code",      r.getCode());
-                        m.put("labelFr",   r.getLabelFr());
-                        m.put("labelEn",   r.getLabelEn());
-                        m.put("nature",    r.getNature());
-                        m.put("calcMode",  r.getCalcMode());
-                        m.put("direction", r.getDirection());
-                        m.put("amount",    er.amount());
-                        return m;
-                    })
-                    .toList());
+            return objectMapper.writeValueAsString(SimulationRubriqueLines.of(result));
         } catch (Exception e) {
             return "[]";
         }

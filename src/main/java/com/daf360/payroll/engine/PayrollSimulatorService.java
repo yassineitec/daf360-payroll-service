@@ -8,6 +8,8 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -32,9 +34,28 @@ import java.util.List;
  * <h3>Backward compatibility</h3>
  * Existing rate-based charges (no formula set) and all legacy BenefitCatalogue rows
  * continue to work unchanged.
+ *
+ * <h3>« Net garanti » pay items (calc mode {@value #CALC_MODE_NET_GARANTI})</h3>
+ * A fixed NET the employee must receive, grossed up on top of the salary — the Tunisian meal
+ * voucher, rule validated by the payroll team on 2026-11-30:
+ * <pre>
+ *   Gross TR = net + (1) IRPP on net + (2) employer CNSS on net + (3) employee CNSS on (net − exempt)
+ *   e.g. net 198, exempt 176 (amount / cnssEeExemptAmount of the pay item)
+ * </pre>
+ * (1) is the IRPP increase caused by adding the net to the taxable base (employee's own bracket,
+ * abattement included). (2) and (3) use the {@value #CNSS_CHARGE_CODE} line only (no accident du
+ * travail). CSS is NOT part of (1): it stays computed on the whole taxable base, so the net rises
+ * by slightly less than the voucher. The salary itself is computed exactly as without the voucher
+ * — no charge is recomputed on the voucher's gross — and a net→gross simulation targets the
+ * SALARY net, the voucher coming on top.
  */
 @Service
 public class PayrollSimulatorService {
+
+    /** Pay item calc mode: a guaranteed net grossed up on top of the salary (meal voucher). */
+    public static final String CALC_MODE_NET_GARANTI = "NET_GARANTI";
+    /** Social charge line whose rates give (2) and (3) of a « net garanti » pay item. */
+    static final String CNSS_CHARGE_CODE = "CNSS";
 
     private static final int SCALE = 4;
     private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
@@ -119,10 +140,14 @@ public class PayrollSimulatorService {
         BigDecimal lo = BigDecimal.ZERO;
         BigDecimal hi = targetNet.multiply(new BigDecimal("3"));
 
+        // The target is the SALARY net: « net garanti » items (meal voucher) are left out while
+        // solving and come on top in the final pass — they never change the base gross found.
+        List<PayrollRubrique> salaryRubriques = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
+
         ConvergenceEngine.Result cr;
         try {
             cr = convergenceEngine.solve(
-                    gross -> topDown(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                    gross -> topDown(gross, ps, rates, benefits, salaryRubriques, contractType, joursTravailes,
                                     isMarried, children, 0, true)
                             .netInHand().subtract(targetNet),
                     targetNet.multiply(new BigDecimal("1.5")),
@@ -169,9 +194,17 @@ public class PayrollSimulatorService {
                 .filter(r -> contractType.equals(r.getContractType()))
                 .toList();
 
+        // « Net garanti » items (meal voucher) are grossed up separately, after the salary — see
+        // applyNetGaranti. Kept out of the evaluator, which would value them at 0.
+        List<PayrollRubrique> netGaranti = rubriques.stream()
+                .filter(PayrollSimulatorService::isNetGaranti)
+                .filter(r -> appliesTo(r, contractType))
+                .toList();
+        List<PayrollRubrique> ordinaryRubriques = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
+
         // Evaluate all ordinary charges + rubriques in topological dependency order
         TopologicalEvaluator.EvaluationResult eval =
-                topologicalEvaluator.evaluate(gross, ordinaryRates, contractType, rubriques, joursTravailes);
+                topologicalEvaluator.evaluate(gross, ordinaryRates, contractType, ordinaryRubriques, joursTravailes);
 
         BigDecimal employeeCharges = eval.totalChargesEE();
         BigDecimal employerCharges = eval.totalChargesER();
@@ -226,9 +259,112 @@ public class PayrollSimulatorService {
                 .add(taxableCredit)
                 .setScale(SCALE, RoundingMode.HALF_UP);
 
-        // ── IRPP base ("base2"): annualize, apply abattement + family deductions, round up to
-        //    the next whole currency unit — then compute IRPP annually and divide back to a
-        //    monthly amount. IRPP brackets are annual values; taxableBase above is monthly.
+        // Strata 2 — IRPP (annualized base2, see irppOn)
+        Irpp irppCalc = irppOn(taxableBase, ps, isMarried, children);
+        BigDecimal irpp = irppCalc.monthly();
+        BigDecimal netTaxable = taxableBase;
+
+        // TAXABLE_BASE2 charges (e.g. CSS): base = base2Rounded / 12, computed after IRPP,
+        // never folded into the employeeCharges that reduced taxableBase above. Employee side
+        // reduces net in hand directly below; employer side adds to employerCharges like any
+        // other charge, for the loaded-cost total.
+        Base2Charges base2Charges = base2Charges(irppCalc.base2Monthly(), base2Rates);
+        BigDecimal base2EmployeeTotal = base2Charges.employee();
+        employerCharges = employerCharges.add(base2Charges.employer());
+
+        // Strata 1 — Net in hand
+        BigDecimal netInHand = netTaxable
+                .subtract(irpp)
+                .subtract(base2EmployeeTotal)
+                .add(nonTaxableBenefits)
+                .add(nonTaxableCredit)
+                .subtract(totalDebit)
+                .subtract(employeeShareTotal)
+                .setScale(SCALE, RoundingMode.HALF_UP);
+
+        // Strata 5 — Coût chargé
+        BigDecimal loadedCost = gross
+                .add(employerCharges)
+                .add(employerShareTotal)
+                .setScale(SCALE, RoundingMode.HALF_UP);
+
+        // Reported employee charges include TAXABLE_BASE2 charges (e.g. CSS) for transparency,
+        // even though only the ordinary portion reduced the IRPP base above.
+        BigDecimal reportedEmployeeCharges = employeeCharges.add(base2EmployeeTotal);
+
+        // « Net garanti » items (meal voucher): grossed up on top of the salary computed above.
+        List<NetGarantiLine> netGarantiLines = new ArrayList<>();
+        if (!netGaranti.isEmpty()) {
+            SocialChargeRate cnss = ordinaryRates.stream()
+                    .filter(r -> contractType.equals(r.getContractType()))
+                    .filter(r -> CNSS_CHARGE_CODE.equalsIgnoreCase(r.getChargeCode()))
+                    .findFirst().orElse(null);
+            BigDecimal cnssEeRate = cnss != null && cnss.getEmployeeRate() != null ? cnss.getEmployeeRate() : BigDecimal.ZERO;
+            BigDecimal cnssErRate = cnss != null && cnss.getEmployerRate() != null ? cnss.getEmployerRate() : BigDecimal.ZERO;
+
+            BigDecimal runningTaxable = taxableBase;
+            BigDecimal runningIrpp = irpp;
+            BigDecimal totalNet = BigDecimal.ZERO, totalGross = BigDecimal.ZERO, totalDeductions = BigDecimal.ZERO;
+            for (PayrollRubrique r : netGaranti) {
+                BigDecimal net = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
+                if (net.signum() <= 0) continue;
+                BigDecimal exempt = r.getCnssEeExemptAmount() != null
+                        ? r.getCnssEeExemptAmount().max(BigDecimal.ZERO).min(net) : BigDecimal.ZERO;
+
+                // (1) IRPP increase from adding the net to the taxable base (own bracket, abattement included)
+                BigDecimal nextTaxable = runningTaxable.add(net);
+                BigDecimal nextIrpp = irppOn(nextTaxable, ps, isMarried, children).monthly();
+                BigDecimal irppPart = nextIrpp.subtract(runningIrpp);
+                // (2) employer CNSS on the whole net, (3) employee CNSS on the non-exempt part
+                BigDecimal erPart = net.multiply(cnssErRate).setScale(SCALE, RoundingMode.HALF_UP);
+                BigDecimal eePart = net.subtract(exempt).multiply(cnssEeRate).setScale(SCALE, RoundingMode.HALF_UP);
+                BigDecimal lineGross = net.add(irppPart).add(erPart).add(eePart);
+
+                netGarantiLines.add(new NetGarantiLine(r, net, exempt, irppPart, erPart, eePart, lineGross));
+                totalNet = totalNet.add(net);
+                totalGross = totalGross.add(lineGross);
+                totalDeductions = totalDeductions.add(erPart).add(eePart);
+                runningTaxable = nextTaxable;
+                runningIrpp = nextIrpp;
+            }
+
+            if (!netGarantiLines.isEmpty()) {
+                // CSS (TAXABLE_BASE2) stays on the whole taxable base, voucher included — the rule
+                // grosses up IRPP only, so this small increase lowers the net.
+                Base2Charges withVoucher = base2Charges(irppOn(runningTaxable, ps, isMarried, children).base2Monthly(), base2Rates);
+                BigDecimal base2EeDelta = withVoucher.employee().subtract(base2Charges.employee());
+                BigDecimal base2ErDelta = withVoucher.employer().subtract(base2Charges.employer());
+
+                gross = gross.add(totalGross);
+                taxableBase = runningTaxable;
+                netTaxable = runningTaxable;
+                irpp = runningIrpp;
+                // (2) is deducted from the voucher's gross like (3): reporting it with the employee
+                // deductions keeps gross − employee charges − IRPP = net.
+                reportedEmployeeCharges = reportedEmployeeCharges.add(totalDeductions).add(base2EeDelta);
+                employerCharges = employerCharges.add(base2ErDelta);
+                netInHand = netInHand.add(totalNet).subtract(base2EeDelta);
+                loadedCost = loadedCost.add(totalGross).add(base2ErDelta);
+            }
+        }
+
+        return new PayrollResult(
+                netInHand, netTaxable, taxableBase, gross, loadedCost,
+                irpp, reportedEmployeeCharges, employerCharges,
+                taxableCredit.add(nonTaxableCredit), totalDebit, employerShareTotal,
+                iterations, convergenceOk,
+                eval.evaluatedRubriques(), List.copyOf(netGarantiLines));
+    }
+
+    /** Monthly IRPP and monthly base2 (CSS base) for a monthly taxable base. */
+    private record Irpp(BigDecimal monthly, BigDecimal base2Monthly) {}
+
+    /**
+     * IRPP base ("base2"): annualize, apply abattement + family deductions, round up to the next
+     * whole currency unit — then compute IRPP annually and divide back to a monthly amount.
+     * IRPP brackets are annual values; {@code taxableBase} is monthly.
+     */
+    private Irpp irppOn(BigDecimal taxableBase, ParameterSet ps, Boolean isMarried, Integer children) {
         BigDecimal annualBase = taxableBase.multiply(TWELVE);
 
         BigDecimal abattementRate = ps.getAbattementRatePct() != null ? ps.getAbattementRatePct() : BigDecimal.ZERO;
@@ -251,48 +387,31 @@ public class PayrollSimulatorService {
         if (base2.signum() < 0) base2 = BigDecimal.ZERO;
         BigDecimal base2Rounded = base2.setScale(0, RoundingMode.CEILING);
 
-        // Strata 2 — IRPP
         BigDecimal annualIrpp = irppCalculator.compute(ps.getIrppBrackets(), base2Rounded);
-        BigDecimal irpp = annualIrpp.divide(TWELVE, SCALE, RoundingMode.HALF_UP);
-        BigDecimal netTaxable = taxableBase;
+        return new Irpp(annualIrpp.divide(TWELVE, SCALE, RoundingMode.HALF_UP),
+                base2Rounded.divide(TWELVE, SCALE, RoundingMode.HALF_UP));
+    }
 
-        // TAXABLE_BASE2 charges (e.g. CSS): base = base2Rounded / 12, computed after IRPP,
-        // never folded into the employeeCharges that reduced taxableBase above. Employee side
-        // reduces net in hand directly below; employer side adds to employerCharges like any
-        // other charge, for the loaded-cost total.
-        BigDecimal base2Monthly = base2Rounded.divide(TWELVE, SCALE, RoundingMode.HALF_UP);
-        BigDecimal base2EmployeeTotal = BigDecimal.ZERO;
+    private record Base2Charges(BigDecimal employee, BigDecimal employer) {}
+
+    private static Base2Charges base2Charges(BigDecimal base2Monthly, List<SocialChargeRate> base2Rates) {
+        BigDecimal ee = BigDecimal.ZERO, er = BigDecimal.ZERO;
         for (SocialChargeRate r : base2Rates) {
-            base2EmployeeTotal = base2EmployeeTotal.add(applyBase2Rate(base2Monthly, r.getEmployeeRate(), r.getCapAmount()));
-            employerCharges = employerCharges.add(applyBase2Rate(base2Monthly, r.getEmployerRate(), r.getCapAmount()));
+            ee = ee.add(applyBase2Rate(base2Monthly, r.getEmployeeRate(), r.getCapAmount()));
+            er = er.add(applyBase2Rate(base2Monthly, r.getEmployerRate(), r.getCapAmount()));
         }
+        return new Base2Charges(ee, er);
+    }
 
-        // Strata 1 — Net in hand
-        BigDecimal netInHand = netTaxable
-                .subtract(irpp)
-                .subtract(base2EmployeeTotal)
-                .add(nonTaxableBenefits)
-                .add(nonTaxableCredit)
-                .subtract(totalDebit)
-                .subtract(employeeShareTotal)
-                .setScale(SCALE, RoundingMode.HALF_UP);
+    static boolean isNetGaranti(PayrollRubrique r) {
+        return CALC_MODE_NET_GARANTI.equals(r.getCalcMode());
+    }
 
-        // Strata 5 — Coût chargé
-        BigDecimal loadedCost = gross
-                .add(employerCharges)
-                .add(employerShareTotal)
-                .setScale(SCALE, RoundingMode.HALF_UP);
-
-        // Reported employee charges include TAXABLE_BASE2 charges (e.g. CSS) for transparency,
-        // even though only the ordinary portion reduced the IRPP base above.
-        BigDecimal reportedEmployeeCharges = employeeCharges.add(base2EmployeeTotal);
-
-        return new PayrollResult(
-                netInHand, netTaxable, taxableBase, gross, loadedCost,
-                irpp, reportedEmployeeCharges, employerCharges,
-                taxableCredit.add(nonTaxableCredit), totalDebit, employerShareTotal,
-                iterations, convergenceOk,
-                eval.evaluatedRubriques());
+    /** Same active / contract-type filter as {@link TopologicalEvaluator} applies to rubriques. */
+    private static boolean appliesTo(PayrollRubrique r, String contractType) {
+        return Boolean.TRUE.equals(r.getIsActive())
+                && (r.getContractTypes() == null || r.getContractTypes().isBlank()
+                    || Arrays.asList(r.getContractTypes().split(",")).contains(contractType));
     }
 
     /** Rate-based charge computation on an arbitrary base: {@code min(base, cap) × rate}. */
@@ -338,6 +457,34 @@ public class PayrollSimulatorService {
             BigDecimal employerShareRubriques, // employer contribution included in loadedCost
             int iterationsUsed,
             boolean convergenceOk,
-            List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques
-    ) {}
+            List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques,
+            /** « Net garanti » items applied (meal voucher), with their gross-up breakdown. */
+            List<NetGarantiLine> netGarantiLines
+    ) {
+        /** Result without any « net garanti » item. */
+        public PayrollResult(BigDecimal netInHand, BigDecimal netTaxable, BigDecimal taxableBase,
+                             BigDecimal gross, BigDecimal loadedCost, BigDecimal irppAmount,
+                             BigDecimal employeeCharges, BigDecimal employerCharges,
+                             BigDecimal rubriquesCredit, BigDecimal rubriquesDebit,
+                             BigDecimal employerShareRubriques, int iterationsUsed, boolean convergenceOk,
+                             List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques) {
+            this(netInHand, netTaxable, taxableBase, gross, loadedCost, irppAmount, employeeCharges,
+                    employerCharges, rubriquesCredit, rubriquesDebit, employerShareRubriques,
+                    iterationsUsed, convergenceOk, evaluatedRubriques, List.of());
+        }
+    }
+
+    /**
+     * One « net garanti » item grossed up: {@code gross = net + irppPart + employerCnssPart + employeeCnssPart}.
+     *
+     * @param net              guaranteed net (e.g. 198)
+     * @param cnssEeExempt     part of it exempt from employee CNSS (e.g. 176)
+     * @param irppPart         (1) IRPP caused by the net
+     * @param employerCnssPart (2) employer CNSS on the net
+     * @param employeeCnssPart (3) employee CNSS on net − exempt
+     * @param gross            amount added to the salary's gross
+     */
+    public record NetGarantiLine(PayrollRubrique rubrique, BigDecimal net, BigDecimal cnssEeExempt,
+                                 BigDecimal irppPart, BigDecimal employerCnssPart,
+                                 BigDecimal employeeCnssPart, BigDecimal gross) {}
 }
