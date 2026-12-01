@@ -98,7 +98,7 @@ public class RemunerationSimulationService {
     private static SimulationRequest request(Long paysId, Long profileUserId, String contract,
                                              List<String> codes, BigDecimal gross) {
         return new SimulationRequest(paysId, null, profileUserId, contract, null, codes,
-                null, null, null, null, null, null, SimulationMode.BRUT_TO_NET, gross, null);
+                null, null, null, null, null, null, SimulationMode.BRUT_TO_NET, gross, null, null);
     }
 
     private static RemunerationSimulationDto.Breakdown breakdown(IndividualSimulationService.Computation c,

@@ -174,4 +174,52 @@ class PayrollSimulatorServiceNetGarantiTest {
         PayrollSimulatorService.PayrollResult r = fromGross("3000", List.of(ticketResto("198")));
         assertThat(r.evaluatedRubriques()).isEmpty();
     }
+
+    // ── Période d'imposition (embauche en cours d'année) ──────────────────────────────────
+
+    private PayrollSimulatorService.PayrollResult fromGross(String gross, List<PayrollRubrique> rubriques,
+                                                            Integer taxMonths) {
+        return simulator.computeFromGross(new BigDecimal(gross), ps, tunisiaRates(), List.of(), rubriques,
+                "CDI", 22, false, 0, taxMonths);
+    }
+
+    @Test
+    @DisplayName("12 mois ou non renseigné : calcul inchangé (année complète)")
+    void taxMonths_nullOr12_isTheFullYear() {
+        PayrollSimulatorService.PayrollResult def = fromGross("1768.173", List.of(ticketResto("198")));
+        assertThat(fromGross("1768.173", List.of(ticketResto("198")), null).netInHand())
+                .isEqualByComparingTo(def.netInHand());
+        assertThat(fromGross("1768.173", List.of(ticketResto("198")), 12).irppAmount())
+                .isEqualByComparingTo(def.irppAmount());
+    }
+
+    @Test
+    @DisplayName("Bulletin d'août (embauche en juillet = 6 mois) : IRPP, CSS, brut TR et net proches du bulletin")
+    void payslipAugust_hiredInJuly_sixMonths() {
+        PayrollSimulatorService.PayrollResult year = fromGross("1768.173", List.of(ticketResto("198")), 12);
+        PayrollSimulatorService.PayrollResult r = fromGross("1768.173", List.of(ticketResto("198")), 6);
+        PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
+        System.out.printf("AUGUST 6m: trGross=%s gross=%s irpp=%s charges=%s net=%s | 12m irpp=%s net=%s%n",
+                tr.gross(), r.gross(), r.irppAmount(), r.employeeCharges(), r.netInHand(),
+                year.irppAmount(), year.netInHand());
+
+        // payslip: TR 225.514 · IRPP 116.730 · CNSS 171.159 + CSS 8.201 · net before rounding 1499.597
+        assertThat(r.irppAmount()).isCloseTo(new BigDecimal("116.73"), within(new BigDecimal("6")));
+        assertThat(r.employeeCharges()).isCloseTo(new BigDecimal("179.36"), within(new BigDecimal("0.1")));
+        assertThat(tr.gross()).isCloseTo(new BigDecimal("225.514"), within(new BigDecimal("15")));
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("1499.597"), within(new BigDecimal("6")));
+        assertThat(r.irppAmount()).isLessThan(year.irppAmount());
+    }
+
+    @Test
+    @DisplayName("Net → brut avec 6 mois : le brut salaire retrouvé est proche du bulletin d'août")
+    void netToGross_sixMonths_findsTheAugustGross() {
+        PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("1500"),
+                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, 6);
+        BigDecimal salaryGross = r.gross().subtract(r.netGarantiLines().get(0).gross());
+        System.out.printf("AUGUST net->gross 6m: salaryGross=%s trGross=%s%n",
+                salaryGross, r.netGarantiLines().get(0).gross());
+        assertThat(r.convergenceOk()).isTrue();
+        assertThat(salaryGross).isCloseTo(new BigDecimal("1768.173"), within(new BigDecimal("10")));
+    }
 }

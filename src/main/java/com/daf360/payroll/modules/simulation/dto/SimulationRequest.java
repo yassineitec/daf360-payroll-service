@@ -1,5 +1,7 @@
 package com.daf360.payroll.modules.simulation.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
@@ -26,5 +28,8 @@ public record SimulationRequest(
         // null/omitted = the country's working currency (today's behavior, zero change for
         // existing callers). When set and different, inputNet/inputGross are converted to the
         // working currency before the engine runs -- see IndividualSimulationService.
-        String inputCurrency
+        String inputCurrency,
+        // Months of the tax year paid, for the IRPP: null = 12 (full year, today's behavior).
+        // Fewer for a mid-year hire (hired in July = 6): the IRPP is computed on salary × months.
+        @Min(1) @Max(12) Integer taxMonths
 ) {}

@@ -167,14 +167,14 @@ public class IndividualSimulationService {
                         "Le champ inputGross est requis et doit être positif en mode BRUT_TO_NET.");
             result = simulatorService.computeFromGross(
                     convertedInputGross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children);
+                    isMarried, children, req.taxMonths());
         } else {
             if (convertedInputNet == null || convertedInputNet.compareTo(java.math.BigDecimal.ZERO) <= 0)
                 throw new IllegalArgumentException(
                         "Le champ inputNet est requis et doit être positif en mode NET_TO_BRUT.");
             result = simulatorService.computeFromNet(
                     convertedInputNet, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children);
+                    isMarried, children, req.taxMonths());
         }
 
         return new Computation(result, ps, benefits, fx, contractType, mode, currencyConverted,

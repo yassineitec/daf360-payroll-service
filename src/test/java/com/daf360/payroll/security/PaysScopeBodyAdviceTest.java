@@ -63,7 +63,7 @@ class PaysScopeBodyAdviceTest {
         assertThatThrownBy(() -> read(new CohortSimulationRequest(TN, 2026, "ZZ_x", null, List.of())))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> read(new SimulationRequest(TN, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null))).isInstanceOf(AccessDeniedException.class);
+                null, null, null, null, null, null, null, null))).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test

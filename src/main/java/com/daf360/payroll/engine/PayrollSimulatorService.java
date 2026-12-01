@@ -54,6 +54,12 @@ public class PayrollSimulatorService {
 
     private static final int SCALE = 4;
     private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
+    private static final Integer FULL_YEAR = 12;
+
+    /** Months of the tax year paid: null/out of range → 12 (full year). */
+    private static BigDecimal months(Integer taxMonths) {
+        return taxMonths == null || taxMonths < 1 || taxMonths > 12 ? TWELVE : BigDecimal.valueOf(taxMonths);
+    }
 
     private final IrppCalculatorService irppCalculator;
     private final ConvergenceEngine convergenceEngine;
@@ -96,8 +102,28 @@ public class PayrollSimulatorService {
                                           int joursTravailes,
                                           Boolean isMarried,
                                           Integer children) {
+        return computeFromGross(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                isMarried, children, FULL_YEAR);
+    }
+
+    /**
+     * @param taxMonths months of the tax year the employee is paid (1–12, null = 12). The IRPP is
+     *                  computed on the salary × taxMonths and spread over those months — so an
+     *                  employee hired in July (6 months) is not taxed as if paid all year. The
+     *                  barème, the abattement cap and the family deductions stay annual.
+     */
+    public PayrollResult computeFromGross(BigDecimal gross,
+                                          ParameterSet ps,
+                                          List<SocialChargeRate> rates,
+                                          List<BenefitCatalogue> benefits,
+                                          List<PayrollRubrique> rubriques,
+                                          String contractType,
+                                          int joursTravailes,
+                                          Boolean isMarried,
+                                          Integer children,
+                                          Integer taxMonths) {
         return topDown(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, 0, true);
+                isMarried, children, months(taxMonths), 0, true);
     }
 
     public PayrollResult computeFromNet(BigDecimal targetNet,
@@ -120,6 +146,22 @@ public class PayrollSimulatorService {
                                         int joursTravailes,
                                         Boolean isMarried,
                                         Integer children) {
+        return computeFromNet(targetNet, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                isMarried, children, FULL_YEAR);
+    }
+
+    /** See {@link #computeFromGross} for {@code isMarried}/{@code children}/{@code taxMonths}. */
+    public PayrollResult computeFromNet(BigDecimal targetNet,
+                                        ParameterSet ps,
+                                        List<SocialChargeRate> rates,
+                                        List<BenefitCatalogue> benefits,
+                                        List<PayrollRubrique> rubriques,
+                                        String contractType,
+                                        int joursTravailes,
+                                        Boolean isMarried,
+                                        Integer children,
+                                        Integer taxMonths) {
+        BigDecimal months = months(taxMonths);
 
         BigDecimal tolerance = ps.getConvergenceTolerance() != null
                 ? ps.getConvergenceTolerance()
@@ -144,18 +186,18 @@ public class PayrollSimulatorService {
         try {
             cr = convergenceEngine.solve(
                     gross -> topDown(gross, ps, rates, benefits, salaryRubriques, contractType, joursTravailes,
-                                    isMarried, children, 0, true)
+                                    isMarried, children, months, 0, true)
                             .netInHand().subtract(targetNet),
                     targetNet.multiply(new BigDecimal("1.5")),
                     lo, hi,
                     tolerance, maxIter);
         } catch (ConvergenceException ex) {
             return topDown(ex.getLastEstimate(), ps, rates, benefits, rubriques,
-                    contractType, joursTravailes, isMarried, children, ex.getIterations(), false);
+                    contractType, joursTravailes, isMarried, children, months, ex.getIterations(), false);
         }
 
         return topDown(cr.value(), ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, cr.iterations(), cr.converged());
+                isMarried, children, months, cr.iterations(), cr.converged());
     }
 
     // -----------------------------------------------------------------------
@@ -171,6 +213,7 @@ public class PayrollSimulatorService {
                                    int joursTravailes,
                                    Boolean isMarried,
                                    Integer children,
+                                   BigDecimal months,
                                    int iterations,
                                    boolean convergenceOk) {
 
@@ -256,7 +299,7 @@ public class PayrollSimulatorService {
                 .setScale(SCALE, RoundingMode.HALF_UP);
 
         // Strata 2 — IRPP (annualized base2, see irppOn)
-        Irpp irppCalc = irppOn(taxableBase, ps, isMarried, children);
+        Irpp irppCalc = irppOn(taxableBase, ps, isMarried, children, months);
         BigDecimal irpp = irppCalc.monthly();
         BigDecimal netTaxable = taxableBase;
 
@@ -300,9 +343,9 @@ public class PayrollSimulatorService {
                 if (net.signum() <= 0) continue;
 
                 BigDecimal lineGross = grossUp(net, runningTaxable, runningIrpp, runningBase2,
-                        ps, isMarried, children, base2Rates);
+                        ps, isMarried, children, months, base2Rates);
                 BigDecimal nextTaxable = runningTaxable.add(lineGross);
-                Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children);
+                Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children, months);
                 Base2Charges nextBase2 = base2Charges(nextIrpp.base2Monthly(), base2Rates);
                 BigDecimal irppPart = nextIrpp.monthly().subtract(runningIrpp.monthly());
                 BigDecimal cssPart = nextBase2.employee().subtract(runningBase2.employee());
@@ -350,10 +393,13 @@ public class PayrollSimulatorService {
     /**
      * IRPP base ("base2"): annualize, apply abattement + family deductions, round up to the next
      * whole currency unit — then compute IRPP annually and divide back to a monthly amount.
-     * IRPP brackets are annual values; {@code taxableBase} is monthly.
+     * IRPP brackets are annual values; {@code taxableBase} is monthly. {@code months} = months of
+     * the tax year paid (12 = full year; fewer for a mid-year hire — the year's income is then
+     * the salary × months, and the annual IRPP is spread over those months).
      */
-    private Irpp irppOn(BigDecimal taxableBase, ParameterSet ps, Boolean isMarried, Integer children) {
-        BigDecimal annualBase = taxableBase.multiply(TWELVE);
+    private Irpp irppOn(BigDecimal taxableBase, ParameterSet ps, Boolean isMarried, Integer children,
+                        BigDecimal months) {
+        BigDecimal annualBase = taxableBase.multiply(months);
 
         BigDecimal abattementRate = ps.getAbattementRatePct() != null ? ps.getAbattementRatePct() : BigDecimal.ZERO;
         BigDecimal abattement = annualBase.multiply(abattementRate);
@@ -376,8 +422,8 @@ public class PayrollSimulatorService {
         BigDecimal base2Rounded = base2.setScale(0, RoundingMode.CEILING);
 
         BigDecimal annualIrpp = irppCalculator.compute(ps.getIrppBrackets(), base2Rounded);
-        return new Irpp(annualIrpp.divide(TWELVE, SCALE, RoundingMode.HALF_UP),
-                base2Rounded.divide(TWELVE, SCALE, RoundingMode.HALF_UP));
+        return new Irpp(annualIrpp.divide(months, SCALE, RoundingMode.HALF_UP),
+                base2Rounded.divide(months, SCALE, RoundingMode.HALF_UP));
     }
 
     private record Base2Charges(BigDecimal employee, BigDecimal employer) {}
@@ -388,13 +434,13 @@ public class PayrollSimulatorService {
      * in G (marginal tax < 100 %), but stepwise because the IRPP base is rounded up.
      */
     private BigDecimal grossUp(BigDecimal net, BigDecimal taxable, Irpp irppBefore, Base2Charges base2Before,
-                               ParameterSet ps, Boolean isMarried, Integer children,
+                               ParameterSet ps, Boolean isMarried, Integer children, BigDecimal months,
                                List<SocialChargeRate> base2Rates) {
         BigDecimal lo = net, hi = net.multiply(BigDecimal.TEN);
         BigDecimal tolerance = new BigDecimal("0.0001");
         for (int i = 0; i < 100 && hi.subtract(lo).compareTo(tolerance) > 0; i++) {
             BigDecimal mid = lo.add(hi).divide(BigDecimal.valueOf(2), SCALE, RoundingMode.HALF_UP);
-            Irpp irppAfter = irppOn(taxable.add(mid), ps, isMarried, children);
+            Irpp irppAfter = irppOn(taxable.add(mid), ps, isMarried, children, months);
             BigDecimal cssDelta = base2Charges(irppAfter.base2Monthly(), base2Rates).employee()
                     .subtract(base2Before.employee());
             BigDecimal kept = mid.subtract(irppAfter.monthly().subtract(irppBefore.monthly())).subtract(cssDelta);
