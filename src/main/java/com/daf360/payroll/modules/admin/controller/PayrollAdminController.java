@@ -35,6 +35,19 @@ public class PayrollAdminController {
 
     private final PayrollAdminService service;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.confighistory.ConfigHistoryService configHistoryService;
+
+    /** « Activité » d'une section d'administration (countries | engine-params | rubriques | benefits). */
+    @org.springframework.web.bind.annotation.GetMapping("/config-activity")
+    @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_PARAMSET + "','" + PermissionCatalog.MANAGE_COUNTRIES + "','"
+        + PermissionCatalog.MANAGE_RUBRIQUES + "','" + PermissionCatalog.APPROVE_PARAMSET + "','" + PermissionCatalog.SUPER_ADMIN + "')")
+    public java.util.List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry> configActivity(
+            @org.springframework.web.bind.annotation.RequestParam String section,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long paysId) {
+        return configHistoryService == null ? java.util.List.of() : configHistoryService.section(section, paysId);
+    }
+
     /** The engine's per-country set-up, in the caller's country scope. */
     @GetMapping("/countries")
     @PreAuthorize("hasAnyAuthority('"

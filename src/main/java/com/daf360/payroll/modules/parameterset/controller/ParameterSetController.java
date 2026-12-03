@@ -27,10 +27,35 @@ public class ParameterSetController {
 
     private final ParameterSetService service;
     private final UserContextService userContext;
+    private final com.daf360.payroll.modules.confighistory.ConfigHistoryService historyService;
 
-    public ParameterSetController(ParameterSetService service, UserContextService userContext) {
+    public ParameterSetController(ParameterSetService service, UserContextService userContext,
+                                  com.daf360.payroll.modules.confighistory.ConfigHistoryService historyService) {
         this.service = service;
         this.userContext = userContext;
+        this.historyService = historyService;
+    }
+
+    /** Onglet « Historique » d'un jeu : chaque modification, avant → après. Même contrôle que GET /{id}. */
+    @GetMapping("/{id}/historique")
+    @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_PARAMSET + "','" + PermissionCatalog.APPROVE_PARAMSET + "')")
+    public List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry> history(@PathVariable Long id) {
+        getById(id);   // périmètre pays
+        return service.history(id);
+    }
+
+    public record HistoryExportRequest(List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.ExportRow> rows) {}
+
+    /** Excel de l'onglet : les lignes affichées, dans l'ordre de l'écran, libellés traduits. */
+    @PostMapping("/{id}/historique/export.xlsx")
+    @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_PARAMSET + "','" + PermissionCatalog.APPROVE_PARAMSET + "')")
+    public ResponseEntity<byte[]> exportHistory(@PathVariable Long id,
+                                                @RequestBody(required = false) HistoryExportRequest req,
+                                                @RequestParam(required = false) String lang) {
+        ParameterSetDto ps = getById(id);
+        return historyService.export(service.history(id), req == null ? null : req.rows(),
+                "jeu_v" + ps.version() + "_" + ps.fiscalYear(),
+                com.daf360.payroll.common.export.ExportLang.of(lang));
     }
 
     @GetMapping

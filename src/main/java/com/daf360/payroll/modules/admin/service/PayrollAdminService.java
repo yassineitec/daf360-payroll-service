@@ -67,6 +67,19 @@ public class PayrollAdminService {
     static final int MAX_LIMIT = 500;
 
     private final PayrollCountryRepository               countryRepo;
+
+    /** Journal « Activité » d'Admin › Pays (optionnel pour les tests construits à la main). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
+
+    private void recordCountry(String action, PayrollCountry c, java.util.Map<String, String> before, PaysRef pays) {
+        if (configHistory == null) return;
+        configHistory.record(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.PAYROLL_COUNTRY, c.getId(),
+                c.getPaysId(), pays != null ? pays.getFrenchLabel() : null, action,
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.diff(before,
+                        com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.countrySnapshot(c)),
+                null, "CREATE_COUNTRY".equals(action));
+    }
     private final PaysRefRepository                      paysRefRepo;
     private final UsersRefRepository                     usersRefRepo;
     private final EmployeePayrollConfigHistoryRepository configHistoryRepo;
@@ -106,7 +119,9 @@ public class PayrollAdminService {
         c.setPaysId(req.paysId());
         c.setCurrencyCode(validateCurrency(req.currencyCode()));
         apply(c, req);
-        return toDto(countryRepo.save(c), pays);
+        PayrollCountry created = countryRepo.save(c);
+        recordCountry("CREATE_COUNTRY", created, java.util.Map.of(), pays);
+        return toDto(created, pays);
     }
 
     /** Modifie la configuration d'un pays (devise, début d'exercice, sources de change,
@@ -116,8 +131,12 @@ public class PayrollAdminService {
         PayrollCountry c = countryRepo.findById(id)
                 .orElseThrow(() -> new NoSuchElementException("Pays de paie introuvable : " + id));
         assertInScope(c.getPaysId());
+        java.util.Map<String, String> before = com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.countrySnapshot(c);
         apply(c, req);
-        return toDto(countryRepo.save(c), paysRefRepo.findById(c.getPaysId()).orElse(null));
+        PayrollCountry saved = countryRepo.save(c);
+        PaysRef ref = paysRefRepo.findById(c.getPaysId()).orElse(null);
+        recordCountry("UPDATE_COUNTRY", saved, before, ref);
+        return toDto(saved, ref);
     }
 
     private void apply(PayrollCountry c, SavePayrollCountryRequest req) {

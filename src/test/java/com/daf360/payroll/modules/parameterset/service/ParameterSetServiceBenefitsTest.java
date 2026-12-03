@@ -41,7 +41,9 @@ class ParameterSetServiceBenefitsTest {
 
     @BeforeEach
     void setUp() {
-        service = new ParameterSetService(paramSetRepo, rateRepo, benefitRepo, rubriqueRepo, eventPublisher);
+        service = new ParameterSetService(paramSetRepo, rateRepo, benefitRepo, rubriqueRepo, eventPublisher,
+                org.mockito.Mockito.mock(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.class),
+                org.mockito.Mockito.mock(com.daf360.payroll.modules.confighistory.ConfigHistoryService.class));
         lenient().when(rateRepo.findByParameterSetId(anyLong())).thenReturn(List.of());
         lenient().when(benefitRepo.findByParameterSetId(anyLong())).thenReturn(List.of());
         lenient().when(rubriqueRepo.findByParameterSetIdAndIsActiveTrue(anyLong())).thenReturn(List.of());

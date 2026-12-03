@@ -43,6 +43,22 @@ public class SimulationController {
     private final SimulationHistoryService historyService;
     private final UserContextService userContext;
 
+    /** « Activité » de la fiche : versions et exports (optionnel pour les tests construits à la main). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.simulation.service.SimulationActivityService activityService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.simulation.service.CohortActivityService cohortActivity;
+
+    /** « Activité » de /payroll/cohort : simulations et exports (jamais de montants). */
+    @GetMapping("/cohort/activity")
+    @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.RUN_SIMULATION + "','" + PermissionCatalog.VIEW_AGGREGATE
+            + "','" + PermissionCatalog.VIEW_INDIVIDUAL + "','" + PermissionCatalog.SUPER_ADMIN + "')")
+    public List<com.daf360.payroll.modules.simulation.service.CohortActivityService.Entry> cohortActivity(
+            @RequestParam String ref) {
+        return cohortActivity == null ? List.of() : cohortActivity.activity(ref);
+    }
+
     public SimulationController(IndividualSimulationService individualService,
                                  CohortSimulationService cohortService,
                                  CohortAggregateService cohortAggregateService,
@@ -66,9 +82,15 @@ public class SimulationController {
      */
     @PostMapping("/individual")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.RUN_SIMULATION + "','APPROVE_HIRING_COST')")
-    public ResponseEntity<SimulationResultDto> runIndividual(@RequestBody @Valid SimulationRequest req) {
+    public ResponseEntity<SimulationResultDto> runIndividual(@RequestBody @Valid SimulationRequest req,
+                                                             @RequestParam(required = false) Long sourceSimulationId) {
         Long userId = userContext.currentUserId();
         SimulationResultDto result = individualService.simulate(req, userId);
+        // « Modifier la simulation » : la nouvelle version garde le lien vers celle d'origine.
+        if (activityService != null && sourceSimulationId != null) {
+            historyService.findInScope(sourceSimulationId);
+            activityService.linkSource(result.id(), sourceSimulationId);
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(result);
     }
 
@@ -88,6 +110,14 @@ public class SimulationController {
                                             @RequestParam(defaultValue = "20") int size,
                                             @RequestParam(required = false) String sort) {
         return historyService.list(paysId, contractType, mode, subject, search, partialOnly, page, size, sort);
+    }
+
+    /** « Activité » de la fiche : création, versions modifiées, exports. */
+    @GetMapping("/{id:\\d+}/activity")
+    @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_INDIVIDUAL + "','" + PermissionCatalog.RUN_SIMULATION + "')")
+    public List<com.daf360.payroll.modules.simulation.service.SimulationActivityService.Entry> activity(@PathVariable Long id) {
+        historyService.findInScope(id);
+        return activityService != null ? activityService.activity(id) : List.of();
     }
 
     /** Fiche `/payroll/simulator/:id` — rechargeable et partageable par son URL. */
@@ -116,6 +146,9 @@ public class SimulationController {
     public ResponseEntity<List<SimulationResultDto>> runCohort(@RequestBody @Valid CohortSimulationRequest req) {
         Long userId = userContext.currentUserId();
         List<SimulationResultDto> results = cohortService.simulate(req, userId);
+        if (cohortActivity != null && !results.isEmpty()) {
+            cohortActivity.record("COHORT_STORED", results.get(0).paysId(), userId, null, results.size());
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(results);
     }
 
@@ -137,15 +170,40 @@ public class SimulationController {
     @PostMapping("/cohort/aggregate")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.RUN_SIMULATION + "','" + PermissionCatalog.VIEW_AGGREGATE
             + "','" + PermissionCatalog.VIEW_INDIVIDUAL + "','" + PermissionCatalog.SUPER_ADMIN + "')")
-    public ResponseEntity<CohortAggregateResponse> runCohortAggregate(@RequestBody @Valid CohortFilterRequest req) {
-        return ResponseEntity.ok(cohortAggregateService.aggregate(req, access()));
+    public ResponseEntity<CohortAggregateResponse> runCohortAggregate(@RequestBody @Valid CohortFilterRequest req,
+                                                                      @RequestParam(required = false) String ref) {
+        CohortAggregateResponse response = cohortAggregateService.aggregate(req, access());
+        if (cohortActivity != null) {
+            java.util.Map<String, String> scope = new java.util.LinkedHashMap<>();
+            scope.put("grade", req.grade());
+            scope.put("discipline", req.discipline());
+            scope.put("contractType", req.contractType());
+            scope.put("entite", req.entite());
+            scope.put("salaryBase", req.salaryBase());
+            if (req.modifierType() != null && req.modifierValue() != null) {
+                scope.put("change", req.modifierType() + " " + req.modifierValue().stripTrailingZeros().toPlainString());
+            }
+            cohortActivity.record("COHORT_SIMULATED", req.paysId(), userContext.currentUserId(), scope, response.headcount(), ref);
+        }
+        return ResponseEntity.ok(response);
     }
 
     /** Salary what-if for ONE employee of the country (B2, DEC12): individual view only. */
     @PostMapping("/cohort/what-if/employee")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_INDIVIDUAL + "','" + PermissionCatalog.SUPER_ADMIN + "')")
-    public ResponseEntity<EmployeeWhatIfResponse> runEmployeeWhatIf(@RequestBody @Valid EmployeeWhatIfRequest req) {
-        return ResponseEntity.ok(cohortAggregateService.whatIfEmployee(req, access()));
+    public ResponseEntity<EmployeeWhatIfResponse> runEmployeeWhatIf(@RequestBody @Valid EmployeeWhatIfRequest req,
+                                                                    @RequestParam(required = false) String ref) {
+        EmployeeWhatIfResponse response = cohortAggregateService.whatIfEmployee(req, access());
+        if (cohortActivity != null) {
+            java.util.Map<String, String> scope = new java.util.LinkedHashMap<>();
+            scope.put("employeeId", req.profileUserId() != null ? String.valueOf(req.profileUserId()) : null);
+            scope.put("salaryBase", req.salaryBase());
+            if (req.modifierType() != null && req.modifierValue() != null) {
+                scope.put("change", req.modifierType() + " " + req.modifierValue().stripTrailingZeros().toPlainString());
+            }
+            cohortActivity.record("EMPLOYEE_WHAT_IF", req.paysId(), userContext.currentUserId(), scope, 1, ref);
+        }
+        return ResponseEntity.ok(response);
     }
 
     /** The caller as the cohort sees it: individual view or aggregate only, plus who for the
@@ -167,6 +225,7 @@ public class SimulationController {
     public ResponseEntity<byte[]> exportPdf(@PathVariable Long id) {
         historyService.findInScope(id);
         byte[] bytes = pdfService.export(id);
+        if (activityService != null) activityService.record(id, "EXPORT_PDF", userContext.currentUserId());
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"simulation-" + id + ".pdf\"")
@@ -181,6 +240,7 @@ public class SimulationController {
                                              @RequestParam(defaultValue = "fr") String lang) {
         historyService.findInScope(id);
         SimulationExcelExportService.ExcelExport export = excelService.export(id, lang);
+        if (activityService != null) activityService.record(id, "EXPORT_XLSX", userContext.currentUserId());
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))

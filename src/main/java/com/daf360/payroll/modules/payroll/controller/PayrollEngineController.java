@@ -53,6 +53,25 @@ public class PayrollEngineController {
     private final PayrollRubriqueDefRepository rubriqueRepo;
     private final PayrollResultRepository resultRepo;
 
+    /** Journal « Activité » d'Admin › Paramètres moteur : le circuit de validation. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
+
+    private PayrollParamSet recordStep(String action, PayrollParamSet ps) {
+        if (configHistory != null && ps != null) {
+            Long paysId = countryRepo.findById(ps.getCountryId()).map(PayrollCountry::getPaysId).orElse(null);
+            configHistory.record(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ENGINE_PARAM_SET,
+                    ps.getId(), paysId, "v" + ps.getVersionNumber(), action,
+                    java.util.List.of(new com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.Change(
+                            "status", null, null, ps.getStatus())), null, true);
+        }
+        return ps;
+    }
+
+    /** Who runs the engine — stamped on the result (« Activité » of /payroll/engine-results/:id). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.ref.service.UserContextService userContext;
+
     public PayrollEngineController(PayrollOrchestrator orchestrator,
                                     ParameterSetWorkflowService workflowService,
                                     CalibrationImportService calibrationService,
@@ -75,6 +94,9 @@ public class PayrollEngineController {
     @PreAuthorize("hasAuthority('" + PermissionCatalog.RUN_ENGINE + "')")
     public ResponseEntity<RunPayrollResponse> run(
             @RequestBody @Valid RunPayrollRequest request) {
+        // The caller, not what the client says: the result records who calculated it.
+        Long caller = userContext != null ? userContext.currentUserId() : null;
+        if (caller != null) request.setTriggeredBy(String.valueOf(caller));
         return ResponseEntity.status(201).body(orchestrator.run(request));
     }
 
@@ -211,7 +233,7 @@ public class PayrollEngineController {
     public PayrollParamSet submit(
             @PathVariable Long id,
             @RequestParam(required = false) String submittedBy) {
-        return workflowService.submit(id, submittedBy);
+        return recordStep("SUBMIT_ENGINE_PARAMS", workflowService.submit(id, submittedBy));
     }
 
     @PostMapping("/param-sets/{id}/approve-hr")
@@ -219,7 +241,7 @@ public class PayrollEngineController {
     public PayrollParamSet approveHr(
             @PathVariable Long id,
             @RequestParam(required = false) String approvedBy) {
-        return workflowService.approveHr(id, approvedBy);
+        return recordStep("APPROVE_HR_ENGINE_PARAMS", workflowService.approveHr(id, approvedBy));
     }
 
     @PostMapping("/param-sets/{id}/approve-finance")
@@ -227,7 +249,7 @@ public class PayrollEngineController {
     public PayrollParamSet approveFinance(
             @PathVariable Long id,
             @RequestParam(required = false) String approvedBy) {
-        return workflowService.approveFinance(id, approvedBy);
+        return recordStep("APPROVE_FINANCE_ENGINE_PARAMS", workflowService.approveFinance(id, approvedBy));
     }
 
     @PostMapping("/param-sets/{id}/activate")
@@ -235,7 +257,7 @@ public class PayrollEngineController {
     public PayrollParamSet activate(
             @PathVariable Long id,
             @RequestParam(required = false) String activatedBy) {
-        return workflowService.activate(id, activatedBy);
+        return recordStep("ACTIVATE_ENGINE_PARAMS", workflowService.activate(id, activatedBy));
     }
 
     @GetMapping("/param-sets")

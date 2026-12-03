@@ -10,6 +10,9 @@ import com.daf360.payroll.modules.parameterset.repository.BenefitCatalogueReposi
 import com.daf360.payroll.modules.parameterset.repository.ParameterSetRepository;
 import com.daf360.payroll.modules.parameterset.repository.PayrollRubriqueRepository;
 import com.daf360.payroll.modules.parameterset.repository.SocialChargeRateRepository;
+import com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder;
+import com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.Change;
+import com.daf360.payroll.modules.confighistory.ConfigHistoryService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 
 @Service
@@ -27,17 +31,24 @@ public class ParameterSetService {
     private final BenefitCatalogueRepository benefitRepo;
     private final PayrollRubriqueRepository  rubriqueRepo;
     private final ApplicationEventPublisher  eventPublisher;
+    /** Every change, before → after, for the set's « Historique » tab (payroll_config_history). */
+    private final ConfigHistoryRecorder      history;
+    private final ConfigHistoryService       historyReader;
 
     public ParameterSetService(ParameterSetRepository paramSetRepo,
                                 SocialChargeRateRepository rateRepo,
                                 BenefitCatalogueRepository benefitRepo,
                                 PayrollRubriqueRepository rubriqueRepo,
-                                ApplicationEventPublisher eventPublisher) {
+                                ApplicationEventPublisher eventPublisher,
+                                ConfigHistoryRecorder history,
+                                ConfigHistoryService historyReader) {
         this.paramSetRepo   = paramSetRepo;
         this.rateRepo       = rateRepo;
         this.benefitRepo    = benefitRepo;
         this.rubriqueRepo   = rubriqueRepo;
         this.eventPublisher = eventPublisher;
+        this.history        = history;
+        this.historyReader  = historyReader;
     }
 
     public List<ParameterSetDto> listByPays(Long paysId) {
@@ -100,6 +111,13 @@ public class ParameterSetService {
         if (req.benefits() != null) saveBenefits(ps.getId(), req.benefits());
         if (req.rubriques() != null) saveRubriques(ps.getId(), req.rubriques());
 
+        List<Change> created = new java.util.ArrayList<>();
+        created.add(new Change("fiscalYear", null, null, String.valueOf(ps.getFiscalYear())));
+        created.add(new Change("version", null, null, String.valueOf(ps.getVersion())));
+        created.add(new Change("ratesCount", null, null, String.valueOf(rateRepo.findByParameterSetId(ps.getId()).size())));
+        created.add(new Change("benefitsCount", null, null, String.valueOf(benefitRepo.findByParameterSetId(ps.getId()).size())));
+        created.add(new Change("rubriquesCount", null, null, String.valueOf(rubriqueRepo.findByParameterSetId(ps.getId()).size())));
+        record(ps, "CREATE", created, ps.getChangeRationale(), true);
         return toDto(ps);
     }
 
@@ -128,6 +146,9 @@ public class ParameterSetService {
         if (req.familyDeductionMaxChildren() != null && req.familyDeductionMaxChildren() < 0)
             throw new IllegalArgumentException("Nombre d'enfants maximum : positif ou nul");
 
+        Map<String, String> fieldsBefore = fieldsSnapshot(ps);
+        List<Map<String, String>> bracketsBefore = brackets(ps.getIrppBrackets());
+
         ps.setIrppBrackets(req.irppBrackets());
         if (req.convergenceTolerance() != null) ps.setConvergenceTolerance(req.convergenceTolerance());
         if (req.maxConvergenceIterations() != null) ps.setMaxConvergenceIterations(req.maxConvergenceIterations());
@@ -138,7 +159,12 @@ public class ParameterSetService {
         ps.setFamilyDeductionPerChildAmount(req.familyDeductionPerChildAmount() != null ? req.familyDeductionPerChildAmount() : BigDecimal.ZERO);
         ps.setFamilyDeductionMaxChildren(req.familyDeductionMaxChildren() != null ? req.familyDeductionMaxChildren() : 0);
 
-        return toDto(paramSetRepo.save(ps));
+        ParameterSet saved = paramSetRepo.save(ps);
+        List<Change> changes = new java.util.ArrayList<>(ConfigHistoryRecorder.diff(fieldsBefore, fieldsSnapshot(saved)));
+        changes.addAll(ConfigHistoryRecorder.diffRows(bracketsBefore, brackets(saved.getIrppBrackets()),
+                m -> m.get("_key"), m -> m.get("_label"), ParameterSetService::visible));
+        record(saved, "UPDATE_FIELDS", changes, null, false);
+        return toDto(saved);
     }
 
     @Transactional
@@ -146,7 +172,9 @@ public class ParameterSetService {
         ParameterSet ps = findOrThrow(id);
         assertStatus(ps, "DRAFT");
         ps.setStatus("PENDING_FINANCE");
-        return toDto(paramSetRepo.save(ps));
+        ParameterSet saved = paramSetRepo.save(ps);
+        record(saved, "SUBMIT", List.of(new Change("status", null, "DRAFT", "PENDING_FINANCE")), null, true);
+        return toDto(saved);
     }
 
     @Transactional
@@ -154,6 +182,7 @@ public class ParameterSetService {
         ParameterSet ps = findOrThrow(id);
         assertStatus(ps, "PENDING_FINANCE");
         ps.setApprovedByHr(approverUserId);
+        record(ps, "APPROVE_HR", List.of(), null, true);
         if (ps.getApprovedByFinance() != null) activate(ps);
         return toDto(paramSetRepo.save(ps));
     }
@@ -163,8 +192,11 @@ public class ParameterSetService {
         // Modifiable quel que soit le statut (brouillon, soumis, actif, archivé) : choix
         // métier du 2026-11-10 — l'édition directe depuis /payroll/admin prime sur le
         // circuit d'approbation. Un jeu ACTIF modifié s'applique aux prochains calculs.
-        findOrThrow(id);
+        ParameterSet ps = findOrThrow(id);
+        List<Map<String, String>> before = rateRows(rateRepo.findByParameterSetId(id));
         saveRates(id, rates);
+        record(ps, "UPDATE_RATES", ConfigHistoryRecorder.diffRows(before, rateRows(rateRepo.findByParameterSetId(id)),
+                m -> m.get("_key"), m -> m.get("_label"), ParameterSetService::visible), null, false);
         return toDto(findOrThrow(id));
     }
 
@@ -175,7 +207,8 @@ public class ParameterSetService {
      */
     @Transactional
     public ParameterSetDto updateBenefits(Long id, List<BenefitCatalogueDto> benefits) {
-        findOrThrow(id);
+        ParameterSet ps = findOrThrow(id);
+        List<Map<String, String>> before = benefitRows(benefitRepo.findByParameterSetId(id));
         List<BenefitCatalogueDto> list = benefits == null ? List.of() : benefits;
         java.util.Set<String> codes = new java.util.HashSet<>();
         for (BenefitCatalogueDto b : list) {
@@ -191,6 +224,8 @@ public class ParameterSetService {
                 throw new IllegalArgumentException("Méthode de valorisation inconnue : " + b.valuationMethod());
         }
         saveBenefits(id, list);
+        record(ps, "UPDATE_BENEFITS", ConfigHistoryRecorder.diffRows(before, benefitRows(benefitRepo.findByParameterSetId(id)),
+                m -> m.get("_key"), m -> m.get("_label"), ParameterSetService::visible), null, false);
         return toDto(findOrThrow(id));
     }
 
@@ -244,8 +279,11 @@ public class ParameterSetService {
     @Transactional
     public ParameterSetDto updateRubriques(Long id, List<SavePayrollRubriqueRequest> rubriques) {
         // Modifiable quel que soit le statut (voir updateSocialChargeRates).
-        findOrThrow(id);
+        ParameterSet ps = findOrThrow(id);
+        List<Map<String, String>> before = rubriqueRows(rubriqueRepo.findByParameterSetId(id));
         saveRubriques(id, rubriques);
+        record(ps, "UPDATE_RUBRIQUES", ConfigHistoryRecorder.diffRows(before, rubriqueRows(rubriqueRepo.findByParameterSetId(id)),
+                m -> m.get("_key"), m -> m.get("_label"), ParameterSetService::visible), null, false);
         return toDto(findOrThrow(id));
     }
 
@@ -254,6 +292,7 @@ public class ParameterSetService {
         ParameterSet ps = findOrThrow(id);
         assertStatus(ps, "PENDING_FINANCE");
         ps.setApprovedByFinance(approverUserId);
+        record(ps, "APPROVE_FINANCE", List.of(), null, true);
         if (ps.getApprovedByHr() != null) activate(ps);
         return toDto(paramSetRepo.save(ps));
     }
@@ -264,8 +303,11 @@ public class ParameterSetService {
                 .ifPresent(old -> {
                     old.setStatus("ARCHIVED");
                     paramSetRepo.save(old);
+                    record(old, "ARCHIVE", List.of(new Change("status", null, "ACTIVE", "ARCHIVED")),
+                            "v" + ps.getVersion(), true);
                 });
 
+        record(ps, "ACTIVATE", List.of(new Change("status", null, ps.getStatus(), "ACTIVE")), null, true);
         ps.setStatus("ACTIVE");
         ps.setApprovedAt(OffsetDateTime.now());
         ps.setActivatedAt(OffsetDateTime.now());
@@ -298,6 +340,147 @@ public class ParameterSetService {
 
     public List<PayrollRubrique> loadRubriques(Long parameterSetId) {
         return rubriqueRepo.findByParameterSetIdAndIsActiveTrue(parameterSetId);
+    }
+
+    // -----------------------------------------------------------------------
+    //  Historique (onglet de la fiche d'un jeu)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Every change of a set, newest first. A set older than the journal gets its creation and
+     * activation rebuilt from its own columns.
+     */
+    public List<ConfigHistoryService.Entry> history(Long id) {
+        ParameterSet ps = findOrThrow(id);
+        String ref = reference(ps);
+        List<ConfigHistoryService.Entry> rebuilt = new java.util.ArrayList<>();
+        if (ps.getCreatedAt() != null) {
+            rebuilt.add(new ConfigHistoryService.Entry("R-C" + id, "CYCLE", "CREATE", ps.getCreatedAt(),
+                    ps.getCreatedBy(), null, ref, ps.getChangeRationale(), List.of()));
+        }
+        if (ps.getActivatedAt() != null) {
+            rebuilt.add(new ConfigHistoryService.Entry("R-A" + id, "CYCLE", "ACTIVATE", ps.getActivatedAt(),
+                    ps.getApprovedByFinance(), null, ref, null,
+                    List.of(new Change("status", null, "PENDING_FINANCE", "ACTIVE"))));
+        }
+        return historyReader.history(ConfigHistoryRecorder.PARAMETER_SET, id, rebuilt);
+    }
+
+    public Long paysOf(Long id) {
+        return findOrThrow(id).getPaysId();
+    }
+
+    private void record(ParameterSet ps, String action, List<Change> changes, String comment, boolean always) {
+        history.record(ConfigHistoryRecorder.PARAMETER_SET, ps.getId(), ps.getPaysId(), reference(ps),
+                action, changes, comment, always);
+    }
+
+    private static String reference(ParameterSet ps) {
+        return "v" + ps.getVersion() + " · " + ps.getFiscalYear();
+    }
+
+    /** The set's own fields (the IRPP brackets are diffed apart, bracket by bracket). */
+    private static Map<String, String> fieldsSnapshot(ParameterSet ps) {
+        Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("convergenceTolerance",          ConfigHistoryRecorder.num(ps.getConvergenceTolerance()));
+        m.put("maxConvergenceIterations",      ConfigHistoryRecorder.str(ps.getMaxConvergenceIterations()));
+        m.put("calibrationThresholdPct",       ConfigHistoryRecorder.num(ps.getCalibrationThresholdPct()));
+        m.put("abattementRatePct",             ConfigHistoryRecorder.num(ps.getAbattementRatePct()));
+        m.put("abattementAnnualCap",           ConfigHistoryRecorder.num(ps.getAbattementAnnualCap()));
+        m.put("familyDeductionMarriedAmount",  ConfigHistoryRecorder.num(ps.getFamilyDeductionMarriedAmount()));
+        m.put("familyDeductionPerChildAmount", ConfigHistoryRecorder.num(ps.getFamilyDeductionPerChildAmount()));
+        m.put("familyDeductionMaxChildren",    ConfigHistoryRecorder.str(ps.getFamilyDeductionMaxChildren()));
+        return m;
+    }
+
+    /** IRPP brackets as rows « Tranche n » {lower, upper, rate}. Unreadable JSON → no row. */
+    static List<Map<String, String>> brackets(String raw) {
+        List<Map<String, String>> out = new java.util.ArrayList<>();
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = JSON.readTree(raw == null ? "[]" : raw);
+            int n = 0;
+            for (com.fasterxml.jackson.databind.JsonNode b : root) {
+                n++;
+                com.fasterxml.jackson.databind.JsonNode lower = b.has("lower") ? b.get("lower") : b.get("min");
+                com.fasterxml.jackson.databind.JsonNode upper = b.has("upper") ? b.get("upper") : b.get("max");
+                Map<String, String> m = new java.util.LinkedHashMap<>();
+                m.put("_key", String.valueOf(n));
+                m.put("_label", "#" + n);
+                m.put("bracketLower", lower == null || lower.isNull() ? null : ConfigHistoryRecorder.num(lower.decimalValue()));
+                m.put("bracketUpper", upper == null || upper.isNull() ? null : ConfigHistoryRecorder.num(upper.decimalValue()));
+                m.put("bracketRate", b.get("rate") == null ? null : ConfigHistoryRecorder.num(b.get("rate").decimalValue()));
+                out.add(m);
+            }
+        } catch (Exception e) {
+            // a malformed scale is refused upstream; nothing to diff here
+        }
+        return out;
+    }
+
+    private static List<Map<String, String>> rateRows(List<SocialChargeRate> rates) {
+        return rates.stream().map(r -> {
+            Map<String, String> m = new java.util.LinkedHashMap<>();
+            m.put("_key", r.getContractType() + "|" + r.getChargeCode());
+            m.put("_label", (r.getChargeLabel() != null && !r.getChargeLabel().isBlank() ? r.getChargeLabel() : r.getChargeCode())
+                    + (r.getContractType() != null && !r.getContractType().isBlank() ? " (" + r.getContractType() + ")" : ""));
+            m.put("chargeLabel",     ConfigHistoryRecorder.str(r.getChargeLabel()));
+            m.put("employeeRate",    ConfigHistoryRecorder.num(r.getEmployeeRate()));
+            m.put("employerRate",    ConfigHistoryRecorder.num(r.getEmployerRate()));
+            m.put("baseCalculation", ConfigHistoryRecorder.str(r.getBaseCalculation()));
+            m.put("capAmount",       ConfigHistoryRecorder.num(r.getCapAmount()));
+            m.put("formulaEe",       ConfigHistoryRecorder.str(r.getFormulaEe()));
+            m.put("formulaEr",       ConfigHistoryRecorder.str(r.getFormulaEr()));
+            m.put("evalOrder",       ConfigHistoryRecorder.str(r.getEvalOrder()));
+            return m;
+        }).toList();
+    }
+
+    private static List<Map<String, String>> benefitRows(List<BenefitCatalogue> benefits) {
+        return benefits.stream().map(b -> {
+            Map<String, String> m = new java.util.LinkedHashMap<>();
+            m.put("_key", b.getBenefitCode() == null ? "" : b.getBenefitCode().trim().toUpperCase());
+            m.put("_label", b.getBenefitLabelFr() != null ? b.getBenefitLabelFr() : b.getBenefitCode());
+            m.put("benefitLabelFr",  ConfigHistoryRecorder.str(b.getBenefitLabelFr()));
+            m.put("benefitLabelEn",  ConfigHistoryRecorder.str(b.getBenefitLabelEn()));
+            m.put("valuationMethod", ConfigHistoryRecorder.str(b.getValuationMethod()));
+            m.put("monthlyValue",    ConfigHistoryRecorder.num(b.getMonthlyValue()));
+            m.put("employeeShare",   ConfigHistoryRecorder.num(b.getEmployeeShare()));
+            m.put("employerShare",   ConfigHistoryRecorder.num(b.getEmployerShare()));
+            m.put("isTaxable",       ConfigHistoryRecorder.str(b.getIsTaxable()));
+            return m;
+        }).toList();
+    }
+
+    private static List<Map<String, String>> rubriqueRows(List<PayrollRubrique> rubriques) {
+        return rubriques.stream().map(r -> {
+            Map<String, String> m = new java.util.LinkedHashMap<>();
+            m.put("_key", r.getCode() == null ? "" : r.getCode().trim().toUpperCase());
+            m.put("_label", (r.getLabelFr() != null ? r.getLabelFr() : r.getCode()) + " (" + r.getCode() + ")");
+            m.put("labelFr",                  ConfigHistoryRecorder.str(r.getLabelFr()));
+            m.put("labelEn",                  ConfigHistoryRecorder.str(r.getLabelEn()));
+            m.put("nature",                   ConfigHistoryRecorder.str(r.getNature()));
+            m.put("calcMode",                 ConfigHistoryRecorder.str(r.getCalcMode()));
+            m.put("amount",                   ConfigHistoryRecorder.num(r.getAmount()));
+            m.put("rate",                     ConfigHistoryRecorder.num(r.getRate()));
+            m.put("capAmount",                ConfigHistoryRecorder.num(r.getCapAmount()));
+            m.put("employerSharePct",         ConfigHistoryRecorder.num(r.getEmployerSharePct()));
+            m.put("employeeSharePct",         ConfigHistoryRecorder.num(r.getEmployeeSharePct()));
+            m.put("isSubjectToSocialCharges", ConfigHistoryRecorder.str(r.getIsSubjectToSocialCharges()));
+            m.put("isSubjectToIrpp",          ConfigHistoryRecorder.str(r.getIsSubjectToIrpp()));
+            m.put("direction",                ConfigHistoryRecorder.str(r.getDirection()));
+            m.put("contractTypes",            ConfigHistoryRecorder.str(r.getContractTypes()));
+            m.put("isActive",                 ConfigHistoryRecorder.str(r.getIsActive()));
+            m.put("formulaExpression",        ConfigHistoryRecorder.str(r.getFormulaExpression()));
+            m.put("displayOrder",             ConfigHistoryRecorder.str(r.getDisplayOrder()));
+            return m;
+        }).toList();
+    }
+
+    /** A row snapshot without its key / label entries. */
+    private static Map<String, String> visible(Map<String, String> row) {
+        Map<String, String> m = new java.util.LinkedHashMap<>(row);
+        m.keySet().removeIf(k -> k.startsWith("_"));
+        return m;
     }
 
     // -----------------------------------------------------------------------

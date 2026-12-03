@@ -263,6 +263,24 @@ public class SalaryAdvanceController {
         return service.savePolicy(paysId, request, caller());
     }
 
+    /** Historique des règles d'avance d'un pays : chaque modification, avant → après. */
+    @GetMapping("/policies/{paysId}/historique")
+    @PreAuthorize(PAYROLL)
+    public List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry> policyHistory(@PathVariable Long paysId) {
+        return service.policyHistory(paysId);
+    }
+
+    public record PolicyHistoryExportRequest(List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.ExportRow> rows) {}
+
+    @PostMapping("/policies/{paysId}/historique/export.xlsx")
+    @PreAuthorize(PAYROLL)
+    public org.springframework.http.ResponseEntity<byte[]> exportPolicyHistory(
+            @PathVariable Long paysId,
+            @RequestBody(required = false) PolicyHistoryExportRequest req,
+            @RequestParam(required = false) String lang) {
+        return service.exportPolicyHistory(paysId, req == null ? null : req.rows(), lang);
+    }
+
     // ── Shared ──────────────────────────────────────────────────────────────
 
     @GetMapping("/{id}")

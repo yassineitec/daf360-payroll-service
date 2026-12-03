@@ -77,6 +77,9 @@ public class SalaryAdvanceService {
     private final UsersRefRepository                 usersRefRepo;
     private final UserContextService                 userContext;
     private final HrAdvanceClient                     hr;
+    /** Changes to the advance rules, for their « Historique » (payroll_config_history). */
+    private final com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
+    private final com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
 
     public SalaryAdvanceService(SalaryAdvanceRepository advanceRepo,
                                 SalaryAdvanceInstallmentRepository installmentRepo,
@@ -84,7 +87,11 @@ public class SalaryAdvanceService {
                                 SalaryAdvanceHistoryRepository historyRepo,
                                 UsersRefRepository usersRefRepo,
                                 UserContextService userContext,
-                                HrAdvanceClient hr) {
+                                HrAdvanceClient hr,
+                                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory,
+                                com.daf360.payroll.modules.confighistory.ConfigHistoryService configHistoryReader) {
+        this.configHistory = configHistory;
+        this.configHistoryReader = configHistoryReader;
         this.advanceRepo = advanceRepo;
         this.installmentRepo = installmentRepo;
         this.policyRepo = policyRepo;
@@ -509,6 +516,8 @@ public class SalaryAdvanceService {
             fresh.setPaysId(paysId);
             return fresh;
         });
+        boolean isNew = p.getId() == null;
+        Map<String, String> before = isNew ? Map.of() : policySnapshot(p);
         p.setCurrency(dto.currency().trim().toUpperCase());
         p.setMaxInstallments(dto.maxInstallments());
         p.setMinSeniorityMonths(dto.minSeniorityMonths());
@@ -516,7 +525,45 @@ public class SalaryAdvanceService {
         p.setDirectorThreshold(dto.directorThreshold() == null ? null : dto.directorThreshold().setScale(3, RoundingMode.HALF_UP));
         if (dto.requireSignedContract() != null) p.setRequireSignedContract(dto.requireSignedContract());
         p.setUpdatedBy(callerId);
-        return toPolicyDto(policyRepo.save(p));
+        SalaryAdvancePolicy saved = policyRepo.save(p);
+        configHistory.record(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ADVANCE_POLICY, paysId, paysId, saved.getCurrency(),
+                isNew ? "CREATE_POLICY" : "UPDATE_POLICY",
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.diff(before, policySnapshot(saved)), null, isNew);
+        return toPolicyDto(saved);
+    }
+
+    /** Historique des règles d'avance d'un pays, du plus récent au plus ancien. */
+    @Transactional(readOnly = true)
+    public List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry> policyHistory(Long paysId) {
+        PaysScopeContext.PaysScope scope = userContext.getCurrentUserPaysScope();
+        if (scope != null && !scope.all() && !scope.allows(paysId)) {
+            throw new AccessDeniedException("Ce pays est hors de votre périmètre");
+        }
+        List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry> rebuilt = new ArrayList<>();
+        policyRepo.findByPaysId(paysId).ifPresent(p -> {
+            if (p.getCreatedAt() != null) {
+                rebuilt.add(new com.daf360.payroll.modules.confighistory.ConfigHistoryService.Entry("R-P" + paysId, "REGLES", "CREATE_POLICY",
+                        p.getCreatedAt(), null, null, p.getCurrency(), null, List.of()));
+            }
+        });
+        return configHistoryReader.history(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ADVANCE_POLICY, paysId, rebuilt);
+    }
+
+    public org.springframework.http.ResponseEntity<byte[]> exportPolicyHistory(
+            Long paysId, List<com.daf360.payroll.modules.confighistory.ConfigHistoryService.ExportRow> rows, String lang) {
+        return configHistoryReader.export(policyHistory(paysId), rows, "regles_avance_" + paysId,
+                com.daf360.payroll.common.export.ExportLang.of(lang));
+    }
+
+    private static Map<String, String> policySnapshot(SalaryAdvancePolicy p) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("currency",              com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getCurrency()));
+        m.put("maxInstallments",       com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getMaxInstallments()));
+        m.put("minSeniorityMonths",    com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getMinSeniorityMonths()));
+        m.put("isActive",              com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getIsActive()));
+        m.put("directorThreshold",     com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.num(p.getDirectorThreshold()));
+        m.put("requireSignedContract", com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getRequireSignedContract()));
+        return m;
     }
 
     // ── Eligibility ─────────────────────────────────────────────────────────
@@ -796,10 +843,87 @@ public class SalaryAdvanceService {
     private AdvanceDto toDto(SalaryAdvance a, boolean withHistory) {
         List<SalaryAdvanceInstallment> schedule = installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(a.getId());
         List<SalaryAdvanceHistory> history = withHistory ? historyRepo.findBySalaryAdvanceIdOrderByCreatedAtAsc(a.getId()) : List.of();
+        // An advance older than its journal (or inserted directly) has no step: its main steps
+        // are rebuilt from its own columns, for display only — nothing is written.
+        if (withHistory && history.isEmpty()) history = rebuiltHistory(a, schedule);
         Set<Long> userIds = new LinkedHashSet<>();
         addUsers(userIds, a);
         history.forEach(h -> { if (h.getActorUserId() != null) userIds.add(h.getActorUserId()); });
         return map(a, schedule, names(userIds), history, policyRepo.findByPaysId(a.getPaysId()).orElse(null));
+    }
+
+    /**
+     * The steps of an advance that has none in salary_advance_history, read back from what the
+     * advance itself records: filed, director / finance decisions, contract generated and signed,
+     * paid, each settled month, repaid, cancelled. Same shape as {@link #trace} — never saved.
+     */
+    static List<SalaryAdvanceHistory> rebuiltHistory(SalaryAdvance a, List<SalaryAdvanceInstallment> schedule) {
+        List<SalaryAdvanceHistory> out = new ArrayList<>();
+        SalaryAdvanceStatus s = a.getStatus();
+        boolean directorStage = a.getDirectorDecidedAt() != null;
+        boolean rejectedByDirector = s == SalaryAdvanceStatus.REJECTED && a.getFinanceDecidedAt() == null && directorStage;
+
+        SalaryAdvanceStatus first = directorStage ? SalaryAdvanceStatus.PENDING_DIRECTOR : SalaryAdvanceStatus.PENDING_FINANCE;
+        out.add(step(a, null, first, a.getProfileUserId(), a.getCreatedAt(), "Demande d'avance"));
+        SalaryAdvanceStatus current = first;
+
+        if (directorStage) {
+            SalaryAdvanceStatus to = rejectedByDirector ? SalaryAdvanceStatus.REJECTED : SalaryAdvanceStatus.PENDING_FINANCE;
+            out.add(step(a, current, to, a.getDirectorDecidedBy(), a.getDirectorDecidedAt(), a.getDirectorNotes()));
+            current = to;
+        }
+        if (a.getFinanceDecidedAt() != null) {
+            SalaryAdvanceStatus to = s == SalaryAdvanceStatus.REJECTED ? SalaryAdvanceStatus.REJECTED : SalaryAdvanceStatus.APPROVED;
+            out.add(step(a, current, to, a.getFinanceDecidedBy(), a.getFinanceDecidedAt(), a.getFinanceNotes()));
+            current = to;
+        }
+        if (a.getContractGeneratedAt() != null) {
+            out.add(step(a, current, current, null, a.getContractGeneratedAt(), "Contrat de dette généré et archivé au dossier RH"));
+        }
+        if (a.getSignedContractUploadedAt() != null) {
+            out.add(step(a, current, current, a.getSignedContractUploadedBy(), a.getSignedContractUploadedAt(),
+                    "Contrat signé et légalisé déposé et archivé au dossier RH"));
+        }
+        OffsetDateTime paidAt = a.getDisbursedAt() != null ? a.getDisbursedAt()
+                : a.getDisbursedOn() == null ? null : a.getDisbursedOn().atTime(12, 0).atOffset(java.time.ZoneOffset.UTC);
+        if (paidAt != null) {
+            String how = join("Versement le " + a.getDisbursedOn()
+                    + (a.getDisbursementMethod() == null ? "" : " — " + a.getDisbursementMethod()), a.getDisbursementReference());
+            out.add(step(a, current, SalaryAdvanceStatus.REPAYING, a.getDisbursedBy(), paidAt, how));
+            current = SalaryAdvanceStatus.REPAYING;
+        }
+        for (SalaryAdvanceInstallment line : schedule) {
+            if (line.getProcessedAt() == null || line.getStatus() == InstallmentStatus.PLANNED) continue;
+            String what = switch (line.getStatus()) {
+                case DEDUCTED -> "Retenue sur paie " + monthLabel(line.period());
+                case WAIVED   -> "Mensualité soldée autrement " + monthLabel(line.period());
+                case SKIPPED  -> "Retenue de " + monthLabel(line.period()) + " non prélevée, reportée";
+                default       -> monthLabel(line.period());
+            };
+            out.add(step(a, current, current, line.getProcessedBy(), line.getProcessedAt(),
+                    join(what + " — " + line.getAmount().toPlainString() + " " + a.getCurrency(), line.getNotes())));
+        }
+        if (a.getRepaidAt() != null) {
+            out.add(step(a, current, SalaryAdvanceStatus.REPAID, null, a.getRepaidAt(), "Avance entièrement remboursée"));
+        }
+        if (a.getCancelledAt() != null) {
+            out.add(step(a, current, SalaryAdvanceStatus.CANCELLED, null, a.getCancelledAt(), a.getCancellationReason()));
+        }
+        out.sort(java.util.Comparator.comparing(SalaryAdvanceHistory::getCreatedAt,
+                java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
+        return out;
+    }
+
+    private static SalaryAdvanceHistory step(SalaryAdvance a, SalaryAdvanceStatus from, SalaryAdvanceStatus to,
+                                             Long actor, OffsetDateTime at, String notes) {
+        SalaryAdvanceHistory h = new SalaryAdvanceHistory();
+        h.setSalaryAdvanceId(a.getId());
+        h.setFromStatus(from == null ? null : from.name());
+        h.setToStatus(to.name());
+        h.setActorUserId(actor);
+        h.setNotes(notes);
+        h.setCreatedAt(at);
+        return h;
     }
 
     private Map<Long, SalaryAdvancePolicy> policies() {

@@ -443,13 +443,13 @@ class CohortAggregateServiceTest {
     }
 
     @Test
-    @DisplayName("2a: a configuration with a NULL or empty benefit list is counted and flagged, not assumed")
+    @DisplayName("2a: a configuration with a NULL or empty benefit list is counted and flagged, not assumed — no message")
     void benefitsNoneSelected_countedAndFlagged() {
         configsWithoutBenefits();
         CohortAggregateResponse r = service.aggregate(group("G2", "PERCENT", "5", null, true), INDIVIDUAL);
         assertThat(r.benefitsNoneSelected()).isEqualTo(2);
         assertThat(r.benefitsAssumed()).isEqualTo(3);
-        assertThat(r.messages()).anyMatch(m -> m.code().equals("BENEFITS_NONE_SELECTED") && m.level().equals("WARNING"));
+        assertThat(r.messages()).noneMatch(m -> m.code().equals("BENEFITS_NONE_SELECTED"));
         EmployeeWhatIfRow four = r.employees().stream().filter(x -> x.profileUserId() == 4L).findFirst().orElseThrow();
         EmployeeWhatIfRow six = r.employees().stream().filter(x -> x.profileUserId() == 6L).findFirst().orElseThrow();
         assertThat(four.benefitsNoneSelected()).isTrue();
@@ -478,13 +478,13 @@ class CohortAggregateServiceTest {
     }
 
     @Test
-    @DisplayName("2a: one-employee what-if carries the same warning")
+    @DisplayName("2a: one-employee what-if keeps the flag but shows no message")
     void benefitsNoneSelected_employee() {
         configsWithoutBenefits();
         EmployeeWhatIfResponse r = service.whatIfEmployee(
                 new EmployeeWhatIfRequest(TN, 4L, "PERCENT", new BigDecimal("5"), null), INDIVIDUAL);
         assertThat(r.employee().benefitsNoneSelected()).isTrue();
-        assertThat(r.messages()).anyMatch(m -> m.code().equals("BENEFITS_NONE_SELECTED"));
+        assertThat(r.messages()).noneMatch(m -> m.code().equals("BENEFITS_NONE_SELECTED"));
     }
 
     // ── Pre-merge 2b — coverage ─────────────────────────────────────────────────────────

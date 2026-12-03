@@ -81,6 +81,19 @@ public class EngineConfigService {
     private final PayrollRubriqueDefRepository rubriqueRepo;
     private final UserContextService           userContext;
 
+    /** Journal « Activité » d'Admin › Paramètres moteur / Rubriques (optionnel pour les tests). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
+
+    private void recordEngine(String domain, Long id, Long countryId, String reference, String action,
+                              java.util.Map<String, String> before, java.util.Map<String, String> after) {
+        if (configHistory == null) return;
+        Long paysId = countryRepo.findById(countryId).map(PayrollCountry::getPaysId).orElse(null);
+        configHistory.record(domain, id, paysId, reference, action,
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.diff(before, after), null,
+                action.startsWith("CREATE"));
+    }
+
     // ── Jeux de paramètres du moteur ─────────────────────────────────────────
 
     /**
@@ -105,7 +118,11 @@ public class EngineConfigService {
         draft.setEffectiveDate(LocalDate.now());
         draft.setParameters(source != null && source.getParameters() != null ? source.getParameters() : "{}");
         draft.setCreatedBy(createdBy);
-        return paramSetRepo.save(draft);
+        PayrollParamSet saved = paramSetRepo.save(draft);
+        recordEngine(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ENGINE_PARAM_SET, saved.getId(),
+                saved.getCountryId(), "v" + saved.getVersionNumber(), "CREATE_ENGINE_PARAMS", java.util.Map.of(),
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineParamSetSnapshot(saved));
+        return saved;
     }
 
     /** Modifie les paramètres (et la date d'effet) d'une version en brouillon (409 sinon). */
@@ -116,9 +133,15 @@ public class EngineConfigService {
         assertInScope(countryById(ps.getCountryId()).getPaysId());
         if (!"DRAFT".equals(ps.getStatus()))
             throw new IllegalStateException("Seule une version en brouillon est modifiable (statut : " + ps.getStatus() + ")");
+        java.util.Map<String, String> before =
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineParamSetSnapshot(ps);
         ps.setParameters(normaliseParameters(req.parameters()));
         if (req.effectiveDate() != null) ps.setEffectiveDate(req.effectiveDate());
-        return paramSetRepo.save(ps);
+        PayrollParamSet saved = paramSetRepo.save(ps);
+        recordEngine(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ENGINE_PARAM_SET, saved.getId(),
+                saved.getCountryId(), "v" + saved.getVersionNumber(), "UPDATE_ENGINE_PARAMS", before,
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineParamSetSnapshot(saved));
+        return saved;
     }
 
     /**
@@ -189,7 +212,11 @@ public class EngineConfigService {
         r.setCountryId(country.getId());
         r.setCode(code);
         apply(r, req);
-        return rubriqueRepo.save(r);
+        PayrollRubriqueDef saved = rubriqueRepo.save(r);
+        recordEngine(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ENGINE_RUBRIQUE, saved.getId(),
+                saved.getCountryId(), saved.getCode(), "CREATE_ENGINE_RUBRIQUE", java.util.Map.of(),
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineRubriqueSnapshot(saved));
+        return saved;
     }
 
     /** Modifie une rubrique — son code ne change pas (les formules y font référence). */
@@ -198,8 +225,14 @@ public class EngineConfigService {
         PayrollRubriqueDef r = rubriqueRepo.findById(id)
                 .orElseThrow(() -> new NoSuchElementException("Rubrique du moteur introuvable : " + id));
         assertInScope(countryById(r.getCountryId()).getPaysId());
+        java.util.Map<String, String> before =
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineRubriqueSnapshot(r);
         apply(r, req);
-        return rubriqueRepo.save(r);
+        PayrollRubriqueDef saved = rubriqueRepo.save(r);
+        recordEngine(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ENGINE_RUBRIQUE, saved.getId(),
+                saved.getCountryId(), saved.getCode(), "UPDATE_ENGINE_RUBRIQUE", before,
+                com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.engineRubriqueSnapshot(saved));
+        return saved;
     }
 
     private void apply(PayrollRubriqueDef r, SaveEngineRubriqueRequest req) {

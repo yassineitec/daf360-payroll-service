@@ -147,11 +147,8 @@ public class CohortAggregateService {
             messages.add(CohortMessage.warn("BENEFITS_ASSUMED", benefitsAssumed
                     + " employé(s) sans configuration de paie : tous les avantages du jeu de paramètres leur sont appliqués."));
         }
-        if (benefitsNoneSelected > 0) {
-            messages.add(CohortMessage.warn("BENEFITS_NONE_SELECTED", benefitsNoneSelected
-                    + " employé(s) ont une configuration de paie sans aucun avantage sélectionné : ils sont calculés"
-                    + " sans avantage, ce qui augmente le brut nécessaire pour un net donné."));
-        }
+        // BENEFITS_NONE_SELECTED : message retiré (2026-11-27, demande produit). Le compteur
+        // `benefitsNoneSelected` reste dans la réponse.
         if (lowCoverage) {
             messages.add(CohortMessage.warn("LOW_COVERAGE", headcount + " employé(s) sur " + matched.size()
                     + " sont inclus dans les totaux : les chiffres ne couvrent qu'une partie du groupe."));
@@ -243,11 +240,8 @@ public class CohortAggregateService {
             messages.add(CohortMessage.warn("BENEFITS_ASSUMED",
                     "Aucune configuration de paie pour cet employé : tous les avantages du jeu de paramètres sont appliqués."));
         }
-        if (row.benefitsNoneSelected()) {
-            messages.add(CohortMessage.warn("BENEFITS_NONE_SELECTED",
-                    "La configuration de paie de cet employé ne sélectionne aucun avantage : il est calculé sans avantage,"
-                            + " ce qui augmente le brut nécessaire pour un net donné."));
-        }
+        // BENEFITS_NONE_SELECTED : message retiré (2026-11-27, demande produit). Le drapeau
+        // `employee.benefitsNoneSelected` reste dans la réponse.
 
         accessLog("EMPLOYEE", req.paysId(), access, change, "employee=1",
                 "nonConverged=" + row.nonConverged());

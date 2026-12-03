@@ -124,6 +124,10 @@ public class SimulationResult {
     @Column(name = "mode", nullable = false, length = 20)
     private String mode = "NET_TO_BRUT";
 
+    /** Simulation dont celle-ci est la version modifiée (« Modifier la simulation »), sinon null. */
+    @Column(name = "source_simulation_id")
+    private Long sourceSimulationId;
+
     @Column(name = "simulated_by", nullable = false)
     private Long simulatedBy;
 

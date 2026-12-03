@@ -49,6 +49,8 @@ class SalaryAdvanceServiceTest {
     @Mock UsersRefRepository                 usersRefRepo;
     @Mock UserContextService                 userContext;
     @Mock HrAdvanceClient                    hr;
+    @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
+    @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
 
     @InjectMocks SalaryAdvanceService service;
 
@@ -278,5 +280,41 @@ class SalaryAdvanceServiceTest {
                 new DisburseRequest("VIREMENT", null, LocalDate.now(), null), PAYROLL_USER))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("contrat");
+    }
+
+    // ── 14. History of an advance that predates its journal ──────────────────
+
+    @Test
+    void history_ofAnAdvanceWithoutJournal_isRebuiltFromItsColumns() {
+        SalaryAdvance a = advance(SalaryAdvanceStatus.REPAYING);
+        java.time.OffsetDateTime t0 = java.time.OffsetDateTime.parse("2026-09-01T08:00:00Z");
+        a.setCreatedAt(t0);
+        a.setFinanceDecidedBy(PAYROLL_USER);
+        a.setFinanceDecidedAt(t0.plusDays(1));
+        a.setFinanceNotes("Accordé");
+        a.setContractGeneratedAt(t0.plusDays(1).plusMinutes(5));
+        a.setDisbursedBy(PAYROLL_USER);
+        a.setDisbursedOn(LocalDate.of(2026, 9, 5));
+        a.setDisbursedAt(t0.plusDays(4));
+        a.setDisbursementMethod("VIREMENT");
+        List<SalaryAdvanceInstallment> schedule =
+                SalaryAdvanceService.buildSchedule(7L, new BigDecimal("900"), 3, YearMonth.of(2026, 10));
+        schedule.get(0).setStatus(InstallmentStatus.DEDUCTED);
+        schedule.get(0).setProcessedBy(PAYROLL_USER);
+        schedule.get(0).setProcessedAt(t0.plusDays(60));
+
+        List<SalaryAdvanceHistory> h = SalaryAdvanceService.rebuiltHistory(a, schedule);
+
+        assertThat(h).extracting(SalaryAdvanceHistory::getFromStatus, SalaryAdvanceHistory::getToStatus)
+                .containsExactly(
+                        tuple(null, "PENDING_FINANCE"),          // filed
+                        tuple("PENDING_FINANCE", "APPROVED"),    // finance decision
+                        tuple("APPROVED", "APPROVED"),           // contract generated
+                        tuple("APPROVED", "REPAYING"),           // paid out
+                        tuple("REPAYING", "REPAYING"));          // first deduction
+        assertThat(h.get(0).getActorUserId()).isEqualTo(EMPLOYEE);
+        assertThat(h.get(1).getNotes()).isEqualTo("Accordé");
+        assertThat(h.get(4).getNotes()).startsWith("Retenue sur paie");
+        verifyNoInteractions(historyRepo);                       // rebuilt, never written
     }
 }
