@@ -5,6 +5,7 @@ import com.daf360.payroll.modules.admin.dto.SaveEngineRubriqueRequest;
 import com.daf360.payroll.modules.payroll.entity.PayrollCountry;
 import com.daf360.payroll.modules.payroll.entity.PayrollParamSet;
 import com.daf360.payroll.modules.payroll.entity.PayrollRubriqueDef;
+import com.daf360.payroll.modules.payroll.orchestrator.PayrollOrchestrator;
 import com.daf360.payroll.modules.payroll.repository.PayrollCountryRepository;
 import com.daf360.payroll.modules.payroll.repository.PayrollParamSetRepository;
 import com.daf360.payroll.modules.payroll.repository.PayrollRubriqueDefRepository;
@@ -62,13 +63,19 @@ public class EngineConfigService {
      * Variables toujours présentes au calcul (ContextLoader, SystemVariableAggregator,
      * charges injectées par l'orchestrateur, SELF du calcul inverse).
      */
-    private static final Set<String> SYSTEM_VARIABLES = Set.of(
-            "JOURS_OUVRES", "MOIS", "ANNEE",
-            "STRATE_1", "STRATE_2", "STRATE_3", "STRATE_4", "STRATE_5",
-            "BRUT", "AVANTAGES", "CHARGES_SAL", "NET_IMPOSABLE", "NET_A_PAYER", "SELF",
-            // Seeded by PayrollOrchestrator#applyEmployeeBaseSalary from the employee's
-            // own employee_payroll_config row — see 2026-11-06-engine-run-irpp-css-net-fix.
-            "IS_MARRIED", "CHILDREN_COUNT");
+    private static final Set<String> SYSTEM_VARIABLES = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of(
+                "JOURS_OUVRES", "MOIS", "ANNEE",
+                "STRATE_1", "STRATE_2", "STRATE_3", "STRATE_4", "STRATE_5",
+                "BRUT", "AVANTAGES", "CHARGES_SAL", "NET_IMPOSABLE", "NET_A_PAYER", "SELF",
+                // Seeded by PayrollOrchestrator#applyEmployeeBaseSalary from the employee's
+                // own employee_payroll_config row — see 2026-11-06-engine-run-irpp-css-net-fix.
+                "IS_MARRIED", "CHILDREN_COUNT",
+                // Strate-5 deductions withheld from the net (SystemVariableAggregator).
+                "RETENUES_NET"),
+            // Éléments variables du mois (V41), always defined by the orchestrator.
+            com.daf360.payroll.modules.payroll.variable.PayrollVariableInputsService.VARIABLES.stream())
+        .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** Noms en majuscules d'une formule, hors appels de méthode (T(…), .max(…)). */
     private static final Pattern FORMULA_NAME = Pattern.compile("(?<![\\w.])([A-Z][A-Z0-9_]*)\\b(?!\\s*\\()");
@@ -337,9 +344,18 @@ public class EngineConfigService {
             // JSON illisible : toutes les clés manquent.
         }
         Set<String> missing = new TreeSet<>();
-        for (PayrollRubriqueDef r : rubriqueRepo.findByCountryIdAndActiveTrue(countryId)) {
+        List<PayrollRubriqueDef> active = rubriqueRepo.findByCountryIdOrderByDisplayOrderAscCodeAsc(countryId).stream()
+                .filter(PayrollRubriqueDef::isActive).toList();
+        // The base-salary line's amount key is filled by every run with the employee's own gross
+        // (PayrollOrchestrator.applyEmployeeInputs): a version does not need to hold it
+        // (salaire_base_tn & co. were a single country-wide amount nobody uses any more).
+        String baseKey = PayrollOrchestrator.baseSalaryRubrique(active)
+                .map(PayrollRubriqueDef::getParamKeyTaux).orElse(null);
+        for (PayrollRubriqueDef r : active) {
             for (String k : new String[] { r.getParamKeyTaux(), r.getParamKeyPlafond(), r.getParamKeyBareme() }) {
-                if (k != null && !k.isBlank() && !present.contains(k)) missing.add(k);
+                if (k == null || k.isBlank() || k.equals(baseKey)) continue;
+                boolean has = present.contains(k) || present.stream().anyMatch(p -> p.equalsIgnoreCase(k));
+                if (!has) missing.add(k);
             }
         }
         return missing;
