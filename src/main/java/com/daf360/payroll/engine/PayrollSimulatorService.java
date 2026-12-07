@@ -185,22 +185,34 @@ public class PayrollSimulatorService {
      * @param grossUp         meal voucher gross-up method ({@code trGrossMethod}), null = {@link GrossUpMethod#ONE_PASS}.
      * @param voucherDays     meal voucher days earned this month (null = {@value #FULL_VOUCHER_DAYS}, a full month).
      * @param tr              meal voucher rule settings, null = {@link TrRule#DEFAULT}.
+     * @param priorIrppYtd    IRPP already withheld this year before {@code payMonth} (« IRPP déjà retenu »).
+     *                        When given with payMonth + priorTaxableYtd, the month's IRPP is the Sage
+     *                        regularisation: (IRPP of the projected year − priorIrppYtd) / months left.
+     *                        Null = the month bears its share of the projected year's IRPP (former method).
+     * @param priorCssYtd     employee CSS already withheld this year before {@code payMonth}. When given (in
+     *                        the regularisation mode), CSS = (CSS of the projected year − priorCssYtd) / months left.
      */
     public record TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd,
-                             GrossUpMethod grossUp, Integer voucherDays, TrRule tr) {
-        public static final TaxOptions DEFAULT = new TaxOptions(null, null, null, null, null, null);
+                             GrossUpMethod grossUp, Integer voucherDays, TrRule tr,
+                             BigDecimal priorIrppYtd, BigDecimal priorCssYtd) {
+        public static final TaxOptions DEFAULT = new TaxOptions(null, null, null, null, null, null, null, null);
+
+        public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp,
+                          Integer voucherDays, TrRule tr) {
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, voucherDays, tr, null, null);
+        }
 
         public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp) {
-            this(taxMonths, payMonth, priorTaxableYtd, grossUp, null, null);
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, null, null, null, null);
         }
 
         public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp,
                           Integer voucherDays) {
-            this(taxMonths, payMonth, priorTaxableYtd, grossUp, voucherDays, null);
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, voucherDays, null, null, null);
         }
 
         public static TaxOptions ofTaxMonths(Integer taxMonths) {
-            return new TaxOptions(taxMonths, null, null, null, null, null);
+            return new TaxOptions(taxMonths, null, null, null, null, null, null, null);
         }
 
         TrRule trRule() {
@@ -249,7 +261,8 @@ public class PayrollSimulatorService {
         TaxPeriod period() {
             if (payMonth != null && payMonth >= 1 && payMonth <= 12
                     && priorTaxableYtd != null && priorTaxableYtd.signum() >= 0) {
-                return new TaxPeriod(priorTaxableYtd, BigDecimal.valueOf(13L - payMonth));
+                return new TaxPeriod(priorTaxableYtd, BigDecimal.valueOf(13L - payMonth),
+                        nonNegative(priorIrppYtd), priorIrppYtd != null ? nonNegative(priorCssYtd) : null);
             }
             return new TaxPeriod(BigDecimal.ZERO, months(taxMonths));
         }
@@ -263,7 +276,20 @@ public class PayrollSimulatorService {
      * The tax year as seen from the simulated month: taxable already paid this year ({@code prior})
      * and the months left including this one ({@code months}). Projected year = prior + taxable × months.
      */
-    record TaxPeriod(BigDecimal prior, BigDecimal months) {}
+    record TaxPeriod(BigDecimal prior, BigDecimal months, BigDecimal priorIrpp, BigDecimal priorCss) {
+        TaxPeriod(BigDecimal prior, BigDecimal months) {
+            this(prior, months, null, null);
+        }
+
+        /** Sage regularisation: the month pays what is left of the projected year's tax. */
+        boolean regularisation() {
+            return priorIrpp != null;
+        }
+    }
+
+    private static BigDecimal nonNegative(BigDecimal v) {
+        return v == null ? null : v.max(BigDecimal.ZERO);
+    }
 
     private final IrppCalculatorService irppCalculator;
     private final ConvergenceEngine convergenceEngine;
@@ -553,7 +579,7 @@ public class PayrollSimulatorService {
         // never folded into the employeeCharges that reduced taxableBase above. Employee side
         // reduces net in hand directly below; employer side adds to employerCharges like any
         // other charge, for the loaded-cost total.
-        Base2Charges base2Charges = base2Charges(irppCalc.base2Monthly(), base2Rates);
+        Base2Charges base2Charges = base2Charges(irppCalc, base2Rates);
         BigDecimal base2EmployeeTotal = base2Charges.employee();
         employerCharges = employerCharges.add(base2Charges.employer());
 
@@ -620,7 +646,7 @@ public class PayrollSimulatorService {
                 BigDecimal lineGross = monthly ? taxablePart.add(excessEe) : taxablePart;
                 BigDecimal nextTaxable = runningTaxable.add(taxablePart);
                 Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children, months);
-                Base2Charges nextBase2 = base2Charges(nextIrpp.base2Monthly(), base2Rates);
+                Base2Charges nextBase2 = base2Charges(nextIrpp, base2Rates);
                 BigDecimal irppPart = nextIrpp.monthly().subtract(runningIrpp.monthly());
                 BigDecimal cssPart = nextBase2.employee().subtract(runningBase2.employee());
 
@@ -698,8 +724,11 @@ public class PayrollSimulatorService {
         return new Charges(r.totalChargesEE(), r.totalChargesER());
     }
 
-    /** Monthly IRPP and monthly base2 (CSS base) for a monthly taxable base. */
-    private record Irpp(BigDecimal monthly, BigDecimal base2Monthly) {}
+    /**
+     * Monthly IRPP, monthly share of base2 (CSS base) and the annual base2 of the projected year, with the
+     * tax period they were computed for (needed for the CSS regularisation).
+     */
+    private record Irpp(BigDecimal monthly, BigDecimal base2Monthly, BigDecimal base2Annual, TaxPeriod period) {}
 
     /**
      * IRPP base ("base2"): project the year's taxable income, apply abattement + family deductions,
@@ -708,6 +737,10 @@ public class PayrollSimulatorService {
      * {@code taxableBase} is monthly. Projected year = {@code period.prior} (already paid this year)
      * + taxable × {@code period.months} (months left including this one) — the method read from the
      * Sage payslips. With no prior and 12 months this is the plain « monthly × 12, then ÷ 12 ».
+     *
+     * <p>With {@code period.priorIrpp} (Sage regularisation, read from the 2026 payroll journal): the month's
+     * IRPP = (annual IRPP of the projected year − IRPP already withheld) / months left. For a salary constant
+     * since January (prior IRPP withheld the same way) this equals the plain « × 12 ÷ 12 ».
      */
     private Irpp irppOn(BigDecimal taxableBase, ParameterSet ps, Boolean isMarried, Integer children,
                         TaxPeriod period) {
@@ -734,10 +767,12 @@ public class PayrollSimulatorService {
         BigDecimal base2Rounded = base2.setScale(0, RoundingMode.CEILING);
 
         BigDecimal annualIrpp = irppCalculator.compute(ps.getIrppBrackets(), base2Rounded);
-        if (annualBase.signum() <= 0) return new Irpp(BigDecimal.ZERO, BigDecimal.ZERO);
-        return new Irpp(
-                annualIrpp.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP),
-                base2Rounded.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP));
+        if (annualBase.signum() <= 0) return new Irpp(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, period);
+        BigDecimal base2Monthly = base2Rounded.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP);
+        BigDecimal monthly = period.regularisation()
+                ? annualIrpp.subtract(period.priorIrpp()).divide(period.months(), SCALE, RoundingMode.HALF_UP)
+                : annualIrpp.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP);
+        return new Irpp(monthly, base2Monthly, base2Rounded, period);
     }
 
     private record Base2Charges(BigDecimal employee, BigDecimal employer) {}
@@ -755,7 +790,7 @@ public class PayrollSimulatorService {
         for (int i = 0; i < 100 && hi.subtract(lo).compareTo(tolerance) > 0; i++) {
             BigDecimal mid = lo.add(hi).divide(BigDecimal.valueOf(2), SCALE, RoundingMode.HALF_UP);
             Irpp irppAfter = irppOn(taxable.add(mid), ps, isMarried, children, months);
-            BigDecimal cssDelta = base2Charges(irppAfter.base2Monthly(), base2Rates).employee()
+            BigDecimal cssDelta = base2Charges(irppAfter, base2Rates).employee()
                     .subtract(base2Before.employee());
             BigDecimal kept = mid.subtract(irppAfter.monthly().subtract(irppBefore.monthly())).subtract(cssDelta);
             if (kept.compareTo(net) >= 0) hi = mid; else lo = mid;
@@ -775,15 +810,42 @@ public class PayrollSimulatorService {
                                       ParameterSet ps, Boolean isMarried, Integer children, TaxPeriod months,
                                       List<SocialChargeRate> base2Rates) {
         if (taxable.signum() <= 0) return net;
+        if (months.regularisation()) {
+            // regularisation: the month's tax is a plain function of the month's taxable — no freezing needed
+            Irpp before = irppOn(taxable, ps, isMarried, children, months);
+            Irpp after = irppOn(taxable.add(net), ps, isMarried, children, months);
+            BigDecimal cssDelta = base2Charges(after, base2Rates).employee()
+                    .subtract(base2Charges(before, base2Rates).employee());
+            return net.add(after.monthly().subtract(before.monthly())).add(cssDelta)
+                    .setScale(SCALE, RoundingMode.HALF_UP);
+        }
         BigDecimal projectedYear = months.prior().add(taxable.multiply(months.months()));
         TaxPeriod frozen = new TaxPeriod(BigDecimal.ZERO,
                 projectedYear.divide(taxable, 10, RoundingMode.HALF_UP));
         Irpp before = irppOn(taxable, ps, isMarried, children, frozen);
         Irpp after = irppOn(taxable.add(net), ps, isMarried, children, frozen);
-        BigDecimal cssDelta = base2Charges(after.base2Monthly(), base2Rates).employee()
-                .subtract(base2Charges(before.base2Monthly(), base2Rates).employee());
+        BigDecimal cssDelta = base2Charges(after, base2Rates).employee()
+                .subtract(base2Charges(before, base2Rates).employee());
         return net.add(after.monthly().subtract(before.monthly())).add(cssDelta)
                 .setScale(SCALE, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * TAXABLE_BASE2 charges (CSS) of the month. In the Sage regularisation mode with the CSS already withheld,
+     * the employee share is (rate × annual base2 − CSS already withheld) / months left; otherwise rate × the
+     * month's share of base2. The employer share always uses the month's share.
+     */
+    private static Base2Charges base2Charges(Irpp irpp, List<SocialChargeRate> base2Rates) {
+        Base2Charges monthly = base2Charges(irpp.base2Monthly(), base2Rates);
+        TaxPeriod period = irpp.period();
+        if (period == null || !period.regularisation() || period.priorCss() == null) return monthly;
+        BigDecimal annualEe = BigDecimal.ZERO;
+        for (SocialChargeRate r : base2Rates) {
+            BigDecimal annualCap = r.getCapAmount() != null ? r.getCapAmount().multiply(TWELVE) : null;
+            annualEe = annualEe.add(applyBase2Rate(irpp.base2Annual(), r.getEmployeeRate(), annualCap));
+        }
+        BigDecimal ee = annualEe.subtract(period.priorCss()).divide(period.months(), SCALE, RoundingMode.HALF_UP);
+        return new Base2Charges(ee, monthly.employer());
     }
 
     private static Base2Charges base2Charges(BigDecimal base2Monthly, List<SocialChargeRate> base2Rates) {

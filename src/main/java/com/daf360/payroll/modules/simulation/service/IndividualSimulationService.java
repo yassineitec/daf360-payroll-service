@@ -171,7 +171,8 @@ public class IndividualSimulationService {
                 toWorking(req.priorTrCnssAccruedEmployee(), req, fx), toWorking(req.priorTrCnssAccruedEmployer(), req, fx));
         PayrollSimulatorService.TaxOptions taxOptions = new PayrollSimulatorService.TaxOptions(
                 req.taxMonths(), req.payMonth(), priorYtd,
-                PayrollSimulatorService.GrossUpMethod.parse(req.voucherGrossUp()), req.voucherDays(), trRule);
+                PayrollSimulatorService.GrossUpMethod.parse(req.voucherGrossUp()), req.voucherDays(), trRule,
+                toWorking(req.priorIrppYtd(), req, fx), toWorking(req.priorCssYtd(), req, fx));
 
         PayrollSimulatorService.PayrollResult result;
         if (mode == SimulationMode.BRUT_TO_NET) {

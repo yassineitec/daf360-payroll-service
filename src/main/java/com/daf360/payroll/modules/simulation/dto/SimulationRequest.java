@@ -57,5 +57,10 @@ public record SimulationRequest(
         Boolean settleTrCnssInDecember,
         // TR CNSS already accrued this year before payMonth (employee / employer shares). null = 0.
         @PositiveOrZero BigDecimal priorTrCnssAccruedEmployee,
-        @PositiveOrZero BigDecimal priorTrCnssAccruedEmployer
+        @PositiveOrZero BigDecimal priorTrCnssAccruedEmployer,
+        // IRPP / CSS already withheld this year before payMonth (lines 3600 / 3800 of the previous payslips).
+        // With payMonth + priorTaxableYtd + priorIrppYtd the IRPP follows the Sage regularisation:
+        // (IRPP of the projected year − IRPP already withheld) / months left; same for the CSS when given.
+        @JsonAlias("ytdIrppPaid") @PositiveOrZero BigDecimal priorIrppYtd,
+        @JsonAlias("ytdCssPaid") @PositiveOrZero BigDecimal priorCssYtd
 ) {}

@@ -99,7 +99,7 @@ public class RemunerationSimulationService {
                                              List<String> codes, BigDecimal gross) {
         return new SimulationRequest(paysId, null, profileUserId, contract, null, codes,
                 null, null, null, null, null, null, SimulationMode.BRUT_TO_NET, gross, null, null, null, null, null, null,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null);
     }
 
     private static RemunerationSimulationDto.Breakdown breakdown(IndividualSimulationService.Computation c,
