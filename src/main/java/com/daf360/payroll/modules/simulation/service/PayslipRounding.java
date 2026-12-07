@@ -39,9 +39,22 @@ final class PayslipRounding {
 
     /** The rounding of {@code net}, or null when it does not apply (not TND, no positive net). */
     static Rounded of(BigDecimal net, String currency) {
+        return of(net, currency, null);
+    }
+
+    /**
+     * Same, from a net → gross target: Sage's bisection stops with the net just under the contract net
+     * (by less than a dinar), and the payslip pays that contract net — even when only a few millimes
+     * above the dinar below (5 899.002 → 5 900).
+     */
+    static Rounded of(BigDecimal net, String currency, BigDecimal contractNet) {
         if (net == null || net.signum() <= 0 || !"TND".equalsIgnoreCase(currency)) return null;
         BigDecimal before = net.setScale(3, RoundingMode.HALF_UP);
         BigDecimal toPay = before.subtract(SLACK).setScale(0, RoundingMode.CEILING);
+        if (contractNet != null && contractNet.stripTrailingZeros().scale() <= 0) {
+            BigDecimal gap = contractNet.subtract(before);
+            if (gap.signum() >= 0 && gap.compareTo(BigDecimal.ONE) < 0) toPay = contractNet.setScale(0, RoundingMode.UNNECESSARY);
+        }
         return new Rounded(before, toPay.subtract(before), toPay);
     }
 }

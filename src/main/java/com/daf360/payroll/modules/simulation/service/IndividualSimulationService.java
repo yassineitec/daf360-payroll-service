@@ -209,7 +209,9 @@ public class IndividualSimulationService {
                                         String grade, String discipline) {
         // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET.
         // In dinars it is the payslip's « net à payer »: brought to the dinar by the ARRONDI line.
-        PayslipRounding.Rounded rounded = PayslipRounding.of(result.netInHand(), fx.currency());
+        // Net → gross typed in the working currency: that target is the contract net the payslip pays.
+        java.math.BigDecimal contractNet = mode == SimulationMode.NET_TO_BRUT && !currencyConverted ? rawInputNet : null;
+        PayslipRounding.Rounded rounded = PayslipRounding.of(result.netInHand(), fx.currency(), contractNet);
         java.math.BigDecimal netInHand = rounded != null ? rounded.netToPay() : result.netInHand();
 
         // S4 = gross + exempt (non-taxable) benefits

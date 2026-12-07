@@ -33,6 +33,18 @@ class PayslipRoundingTest {
     }
 
     @Test
+    void netToGross_paysTheContractNet_evenAFewMillimesAboveTheDinarBelow() {
+        PayslipRounding.Rounded r = PayslipRounding.of(new BigDecimal("5899.002"), "TND", new BigDecimal("5900"));
+        assertThat(r.netToPay()).isEqualByComparingTo("5900");
+        assertThat(r.arrondi()).isEqualByComparingTo("0.998");
+        // a target with decimals, or a net not just under it: the ordinary rule
+        assertThat(PayslipRounding.of(new BigDecimal("5899.002"), "TND", new BigDecimal("5900.5")).netToPay())
+                .isEqualByComparingTo("5899");
+        assertThat(PayslipRounding.of(new BigDecimal("5897.40"), "TND", new BigDecimal("5900")).netToPay())
+                .isEqualByComparingTo("5898");
+    }
+
+    @Test
     void otherCurrenciesAndNoNet_areNotRounded() {
         assertThat(of("1500.40", "USD")).isNull();
         assertThat(of("1500.40", null)).isNull();
