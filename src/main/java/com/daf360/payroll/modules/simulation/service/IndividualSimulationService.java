@@ -160,6 +160,12 @@ public class IndividualSimulationService {
         // ── Mode branch ──────────────────────────────────────────────────────────
         SimulationMode mode = req.mode() != null ? req.mode() : SimulationMode.NET_TO_BRUT;
 
+        // Tax period: year-to-date taxable is in the input currency, like the net/gross entered.
+        java.math.BigDecimal priorYtd = req.priorTaxableYtd() == null ? null
+                : fxEntryService.convert(req.priorTaxableYtd(), req.inputCurrency(), fx.currency(), req.paysId());
+        PayrollSimulatorService.TaxOptions taxOptions = new PayrollSimulatorService.TaxOptions(
+                req.taxMonths(), req.payMonth(), priorYtd, grossUpMethod(req.voucherGrossUp()), req.voucherDays());
+
         PayrollSimulatorService.PayrollResult result;
         if (mode == SimulationMode.BRUT_TO_NET) {
             if (convertedInputGross == null || convertedInputGross.compareTo(java.math.BigDecimal.ZERO) <= 0)
@@ -167,18 +173,25 @@ public class IndividualSimulationService {
                         "Le champ inputGross est requis et doit être positif en mode BRUT_TO_NET.");
             result = simulatorService.computeFromGross(
                     convertedInputGross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children, req.taxMonths());
+                    isMarried, children, taxOptions);
         } else {
             if (convertedInputNet == null || convertedInputNet.compareTo(java.math.BigDecimal.ZERO) <= 0)
                 throw new IllegalArgumentException(
                         "Le champ inputNet est requis et doit être positif en mode NET_TO_BRUT.");
             result = simulatorService.computeFromNet(
                     convertedInputNet, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children, req.taxMonths());
+                    isMarried, children, taxOptions);
         }
 
         return new Computation(result, ps, benefits, fx, contractType, mode, currencyConverted,
                 rawInputNet, rawInputGross, grade, discipline, isMarried, children);
+    }
+
+    /** "SAGE" → one-pass gross-up; anything else (null included) → exact net guaranteed. */
+    private static PayrollSimulatorService.GrossUpMethod grossUpMethod(String value) {
+        return "SAGE".equalsIgnoreCase(value)
+                ? PayrollSimulatorService.GrossUpMethod.SAGE
+                : PayrollSimulatorService.GrossUpMethod.EXACT;
     }
 
     private SimulationResultDto persist(SimulationRequest req, Long simulatedBy,

@@ -39,8 +39,12 @@ import java.util.List;
  * A fixed NET the employee receives in vouchers, grossed up on top of the salary — the Tunisian
  * meal voucher, rule read from the ARX payslips (« TICKETS RESTAURANTS » lines 600 / 800):
  * <pre>
- *   Gross TR = smallest G with  G − ΔIRPP(G) − ΔCSS(G) = net      (e.g. net 198)
+ *   EXACT (default): Gross TR = smallest G with G − ΔIRPP(G) − ΔCSS(G) = net earned
+ *   SAGE           : Gross TR = net + ΔIRPP(net) + ΔCSS(net)          (one pass)
  * </pre>
+ * EXACT matches the April 2026 Sage payslips (full voucher: 332.76 vs 332.48–333.49). The net earned
+ * is the configured amount (198) × voucher days / {@value #FULL_VOUCHER_DAYS} (all days by default);
+ * the full configured amount is still withheld (« AVANCE TR »), so a short month lowers the cash net.
  * No CNSS (employee or employer) on the voucher: the CNSS base stays the salary without it. The
  * whole gross TR is added to the taxable base (IRPP and CSS), and the net is withheld from the
  * cash net, since it is paid in vouchers — so the cash net is the same as without the voucher.
@@ -55,11 +59,81 @@ public class PayrollSimulatorService {
     private static final int SCALE = 4;
     private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
     private static final Integer FULL_YEAR = 12;
+    /** Voucher days of a full month: the configured net (198) is earned for this many days. */
+    public static final int FULL_VOUCHER_DAYS = 22;
 
     /** Months of the tax year paid: null/out of range → 12 (full year). */
     private static BigDecimal months(Integer taxMonths) {
         return taxMonths == null || taxMonths < 1 || taxMonths > 12 ? TWELVE : BigDecimal.valueOf(taxMonths);
     }
+
+    /**
+     * How the meal voucher (« net garanti ») gross is computed.
+     * <ul>
+     *   <li>{@code EXACT} (default): smallest gross that leaves exactly the net after IRPP and CSS —
+     *       what the April 2026 Sage payslips show.</li>
+     *   <li>{@code SAGE}: one pass — gross = net + the IRPP and CSS due on the net (the tax on that
+     *       tax is not grossed up). Kept as an option; it matched one August payslip only.</li>
+     * </ul>
+     */
+    public enum GrossUpMethod { SAGE, EXACT }
+
+    /**
+     * Tax-period options of a simulation (all optional).
+     *
+     * @param taxMonths       months of the tax year paid when no year-to-date is given (1–12, null = 12):
+     *                        the salary is assumed constant over those months.
+     * @param payMonth        month simulated (1–12). Used with {@code priorTaxableYtd}.
+     * @param priorTaxableYtd taxable income already paid this year before {@code payMonth}. When given
+     *                        (with payMonth), the year's income is projected like Sage does:
+     *                        priorTaxableYtd + taxable × months left (payMonth..December), and the month
+     *                        bears its share of the IRPP of that projected year.
+     * @param grossUp         meal voucher gross-up method, null = {@link GrossUpMethod#EXACT}.
+     * @param voucherDays     meal voucher days earned this month (null = {@value #FULL_VOUCHER_DAYS},
+     *                        a full month): the net grossed up is amount × days / {@value #FULL_VOUCHER_DAYS}.
+     */
+    public record TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd,
+                             GrossUpMethod grossUp, Integer voucherDays) {
+        public static final TaxOptions DEFAULT = new TaxOptions(null, null, null, null, null);
+
+        public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp) {
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, null);
+        }
+
+        public static TaxOptions ofTaxMonths(Integer taxMonths) {
+            return new TaxOptions(taxMonths, null, null, null, null);
+        }
+
+        /** Net earned for a voucher of the given configured amount. */
+        BigDecimal voucherNet(BigDecimal amount) {
+            if (voucherDays == null || voucherDays < 0) return amount;
+            return amount.multiply(BigDecimal.valueOf(voucherDays))
+                    .divide(BigDecimal.valueOf(FULL_VOUCHER_DAYS), SCALE, RoundingMode.HALF_UP);
+        }
+
+        /** True when the voucher earned equals the amount withheld (the cash net does not move). */
+        boolean fullVoucher() {
+            return voucherDays == null || voucherDays == FULL_VOUCHER_DAYS;
+        }
+
+        TaxPeriod period() {
+            if (payMonth != null && payMonth >= 1 && payMonth <= 12
+                    && priorTaxableYtd != null && priorTaxableYtd.signum() >= 0) {
+                return new TaxPeriod(priorTaxableYtd, BigDecimal.valueOf(13L - payMonth));
+            }
+            return new TaxPeriod(BigDecimal.ZERO, months(taxMonths));
+        }
+
+        boolean exactGrossUp() {
+            return grossUp != GrossUpMethod.SAGE;
+        }
+    }
+
+    /**
+     * The tax year as seen from the simulated month: taxable already paid this year ({@code prior})
+     * and the months left including this one ({@code months}). Projected year = prior + taxable × months.
+     */
+    record TaxPeriod(BigDecimal prior, BigDecimal months) {}
 
     private final IrppCalculatorService irppCalculator;
     private final ConvergenceEngine convergenceEngine;
@@ -122,8 +196,24 @@ public class PayrollSimulatorService {
                                           Boolean isMarried,
                                           Integer children,
                                           Integer taxMonths) {
+        return computeFromGross(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                isMarried, children, TaxOptions.ofTaxMonths(taxMonths));
+    }
+
+    /** See {@link TaxOptions}. */
+    public PayrollResult computeFromGross(BigDecimal gross,
+                                          ParameterSet ps,
+                                          List<SocialChargeRate> rates,
+                                          List<BenefitCatalogue> benefits,
+                                          List<PayrollRubrique> rubriques,
+                                          String contractType,
+                                          int joursTravailes,
+                                          Boolean isMarried,
+                                          Integer children,
+                                          TaxOptions options) {
+        TaxOptions o = options != null ? options : TaxOptions.DEFAULT;
         return topDown(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, months(taxMonths), 0, true);
+                isMarried, children, o.period(), o.exactGrossUp(), o, 0, true);
     }
 
     public PayrollResult computeFromNet(BigDecimal targetNet,
@@ -161,7 +251,24 @@ public class PayrollSimulatorService {
                                         Boolean isMarried,
                                         Integer children,
                                         Integer taxMonths) {
-        BigDecimal months = months(taxMonths);
+        return computeFromNet(targetNet, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                isMarried, children, TaxOptions.ofTaxMonths(taxMonths));
+    }
+
+    /** See {@link TaxOptions}. */
+    public PayrollResult computeFromNet(BigDecimal targetNet,
+                                        ParameterSet ps,
+                                        List<SocialChargeRate> rates,
+                                        List<BenefitCatalogue> benefits,
+                                        List<PayrollRubrique> rubriques,
+                                        String contractType,
+                                        int joursTravailes,
+                                        Boolean isMarried,
+                                        Integer children,
+                                        TaxOptions options) {
+        TaxOptions o = options != null ? options : TaxOptions.DEFAULT;
+        TaxPeriod months = o.period();
+        boolean exact = o.exactGrossUp();
 
         BigDecimal tolerance = ps.getConvergenceTolerance() != null
                 ? ps.getConvergenceTolerance()
@@ -177,27 +284,32 @@ public class PayrollSimulatorService {
         BigDecimal lo = BigDecimal.ZERO;
         BigDecimal hi = targetNet.multiply(new BigDecimal("3"));
 
-        // « Net garanti » items (meal voucher) are left out while solving and come on top in the
-        // final pass: their gross-up leaves the cash net unchanged, so they never change the base
-        // gross found.
-        List<PayrollRubrique> salaryRubriques = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
+        // EXACT gross-up: « net garanti » items (meal voucher) are left out while solving and come on
+        // top in the final pass — their gross-up leaves the cash net unchanged, so they never change
+        // the base gross found. SAGE one-pass gross-up: the employee keeps a bit less than the net, so
+        // the cash net does move — the items stay in while solving (the target is still the cash net).
+        // Fewer voucher days than a full month: the full amount is still withheld, so the cash net
+        // moves — keep the items in while solving then too.
+        List<PayrollRubrique> salaryRubriques = exact && o.fullVoucher()
+                ? rubriques.stream().filter(r -> !isNetGaranti(r)).toList()
+                : rubriques;
 
         ConvergenceEngine.Result cr;
         try {
             cr = convergenceEngine.solve(
                     gross -> topDown(gross, ps, rates, benefits, salaryRubriques, contractType, joursTravailes,
-                                    isMarried, children, months, 0, true)
+                                    isMarried, children, months, exact, o, 0, true)
                             .netInHand().subtract(targetNet),
                     targetNet.multiply(new BigDecimal("1.5")),
                     lo, hi,
                     tolerance, maxIter);
         } catch (ConvergenceException ex) {
             return topDown(ex.getLastEstimate(), ps, rates, benefits, rubriques,
-                    contractType, joursTravailes, isMarried, children, months, ex.getIterations(), false);
+                    contractType, joursTravailes, isMarried, children, months, exact, o, ex.getIterations(), false);
         }
 
         return topDown(cr.value(), ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, months, cr.iterations(), cr.converged());
+                isMarried, children, months, exact, o, cr.iterations(), cr.converged());
     }
 
     // -----------------------------------------------------------------------
@@ -213,7 +325,9 @@ public class PayrollSimulatorService {
                                    int joursTravailes,
                                    Boolean isMarried,
                                    Integer children,
-                                   BigDecimal months,
+                                   TaxPeriod months,
+                                   boolean exactGrossUp,
+                                   TaxOptions options,
                                    int iterations,
                                    boolean convergenceOk) {
 
@@ -337,13 +451,19 @@ public class PayrollSimulatorService {
             BigDecimal runningTaxable = taxableBase;
             Irpp runningIrpp = irppCalc;
             Base2Charges runningBase2 = base2Charges;
+            BigDecimal totalWithheld = BigDecimal.ZERO;
             BigDecimal totalNet = BigDecimal.ZERO, totalGross = BigDecimal.ZERO, totalCss = BigDecimal.ZERO;
             for (PayrollRubrique r : netGaranti) {
-                BigDecimal net = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
-                if (net.signum() <= 0) continue;
+                BigDecimal withheld = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
+                if (withheld.signum() <= 0) continue;
+                BigDecimal net = options.voucherNet(withheld);
+                totalWithheld = totalWithheld.add(withheld);
 
-                BigDecimal lineGross = grossUp(net, runningTaxable, runningIrpp, runningBase2,
-                        ps, isMarried, children, months, base2Rates);
+                BigDecimal lineGross = exactGrossUp
+                        ? grossUp(net, runningTaxable, runningIrpp, runningBase2,
+                                  ps, isMarried, children, months, base2Rates)
+                        : grossUpOnePass(net, runningTaxable,
+                                  ps, isMarried, children, months, base2Rates);
                 BigDecimal nextTaxable = runningTaxable.add(lineGross);
                 Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children, months);
                 Base2Charges nextBase2 = base2Charges(nextIrpp.base2Monthly(), base2Rates);
@@ -370,10 +490,10 @@ public class PayrollSimulatorService {
                 netTaxable = runningTaxable;
                 irpp = runningIrpp.monthly();
                 reportedEmployeeCharges = reportedEmployeeCharges.add(totalCss);
-                totalDebit = totalDebit.add(totalNet);
+                totalDebit = totalDebit.add(totalWithheld);
                 employerCharges = employerCharges.add(base2ErDelta);
                 // gross-up keeps the cash net unchanged (to the rounding of the IRPP base)
-                netInHand = netInHand.add(totalGross).subtract(irppDelta).subtract(totalCss).subtract(totalNet)
+                netInHand = netInHand.add(totalGross).subtract(irppDelta).subtract(totalCss).subtract(totalWithheld)
                         .setScale(SCALE, RoundingMode.HALF_UP);
                 loadedCost = loadedCost.add(totalGross).add(base2ErDelta);
             }
@@ -391,15 +511,16 @@ public class PayrollSimulatorService {
     private record Irpp(BigDecimal monthly, BigDecimal base2Monthly) {}
 
     /**
-     * IRPP base ("base2"): annualize, apply abattement + family deductions, round up to the next
-     * whole currency unit — then compute IRPP annually and divide back to a monthly amount.
-     * IRPP brackets are annual values; {@code taxableBase} is monthly. {@code months} = months of
-     * the tax year paid (12 = full year; fewer for a mid-year hire — the year's income is then
-     * the salary × months, and the annual IRPP is spread over those months).
+     * IRPP base ("base2"): project the year's taxable income, apply abattement + family deductions,
+     * round up to the next whole currency unit — compute the annual IRPP, and give this month its
+     * share of it (taxable of the month / projected year). IRPP brackets are annual values;
+     * {@code taxableBase} is monthly. Projected year = {@code period.prior} (already paid this year)
+     * + taxable × {@code period.months} (months left including this one) — the method read from the
+     * Sage payslips. With no prior and 12 months this is the plain « monthly × 12, then ÷ 12 ».
      */
     private Irpp irppOn(BigDecimal taxableBase, ParameterSet ps, Boolean isMarried, Integer children,
-                        BigDecimal months) {
-        BigDecimal annualBase = taxableBase.multiply(months);
+                        TaxPeriod period) {
+        BigDecimal annualBase = period.prior().add(taxableBase.multiply(period.months()));
 
         BigDecimal abattementRate = ps.getAbattementRatePct() != null ? ps.getAbattementRatePct() : BigDecimal.ZERO;
         BigDecimal abattement = annualBase.multiply(abattementRate);
@@ -422,8 +543,10 @@ public class PayrollSimulatorService {
         BigDecimal base2Rounded = base2.setScale(0, RoundingMode.CEILING);
 
         BigDecimal annualIrpp = irppCalculator.compute(ps.getIrppBrackets(), base2Rounded);
-        return new Irpp(annualIrpp.divide(months, SCALE, RoundingMode.HALF_UP),
-                base2Rounded.divide(months, SCALE, RoundingMode.HALF_UP));
+        if (annualBase.signum() <= 0) return new Irpp(BigDecimal.ZERO, BigDecimal.ZERO);
+        return new Irpp(
+                annualIrpp.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP),
+                base2Rounded.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP));
     }
 
     private record Base2Charges(BigDecimal employee, BigDecimal employer) {}
@@ -434,7 +557,7 @@ public class PayrollSimulatorService {
      * in G (marginal tax < 100 %), but stepwise because the IRPP base is rounded up.
      */
     private BigDecimal grossUp(BigDecimal net, BigDecimal taxable, Irpp irppBefore, Base2Charges base2Before,
-                               ParameterSet ps, Boolean isMarried, Integer children, BigDecimal months,
+                               ParameterSet ps, Boolean isMarried, Integer children, TaxPeriod months,
                                List<SocialChargeRate> base2Rates) {
         BigDecimal lo = net, hi = net.multiply(BigDecimal.TEN);
         BigDecimal tolerance = new BigDecimal("0.0001");
@@ -447,6 +570,29 @@ public class PayrollSimulatorService {
             if (kept.compareTo(net) >= 0) hi = mid; else lo = mid;
         }
         return hi.setScale(SCALE, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * One-pass gross-up, as on the Sage payslips: gross = net + the IRPP and CSS that adding the net
+     * to {@code taxable} causes. The tax on that tax is not grossed up, so the employee keeps a bit
+     * less than the net (≈ 194 of 198 at a 15 % bracket). The net is taxed at this month's rate:
+     * the year is seen as the month × (projected year / taxable before the voucher), frozen — which
+     * is what reproduces the August payslip (225.63 vs 225.514; letting the year-to-date stay fixed
+     * instead gives 223.42).
+     */
+    private BigDecimal grossUpOnePass(BigDecimal net, BigDecimal taxable,
+                                      ParameterSet ps, Boolean isMarried, Integer children, TaxPeriod months,
+                                      List<SocialChargeRate> base2Rates) {
+        if (taxable.signum() <= 0) return net;
+        BigDecimal projectedYear = months.prior().add(taxable.multiply(months.months()));
+        TaxPeriod frozen = new TaxPeriod(BigDecimal.ZERO,
+                projectedYear.divide(taxable, 10, RoundingMode.HALF_UP));
+        Irpp before = irppOn(taxable, ps, isMarried, children, frozen);
+        Irpp after = irppOn(taxable.add(net), ps, isMarried, children, frozen);
+        BigDecimal cssDelta = base2Charges(after.base2Monthly(), base2Rates).employee()
+                .subtract(base2Charges(before.base2Monthly(), base2Rates).employee());
+        return net.add(after.monthly().subtract(before.monthly())).add(cssDelta)
+                .setScale(SCALE, RoundingMode.HALF_UP);
     }
 
     private static Base2Charges base2Charges(BigDecimal base2Monthly, List<SocialChargeRate> base2Rates) {

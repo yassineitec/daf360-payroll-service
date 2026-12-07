@@ -4,6 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -31,5 +32,14 @@ public record SimulationRequest(
         String inputCurrency,
         // Months of the tax year paid, for the IRPP: null = 12 (full year, today's behavior).
         // Fewer for a mid-year hire (hired in July = 6): the IRPP is computed on salary × months.
-        @Min(1) @Max(12) Integer taxMonths
+        @Min(1) @Max(12) Integer taxMonths,
+        // Month simulated (1–12) + taxable already paid this year before it: when both are set the
+        // IRPP projects the year like Sage (prior + taxable × months left) and taxMonths is ignored.
+        @Min(1) @Max(12) Integer payMonth,
+        @PositiveOrZero BigDecimal priorTaxableYtd,
+        // Meal voucher gross-up: EXACT (default, net guaranteed, as on the April Sage payslips) or SAGE (one pass).
+        String voucherGrossUp,
+        // Meal voucher days earned this month (null = 22, a full month): net earned = amount × days / 22,
+        // the full amount is still withheld.
+        @Min(0) @Max(31) Integer voucherDays
 ) {}

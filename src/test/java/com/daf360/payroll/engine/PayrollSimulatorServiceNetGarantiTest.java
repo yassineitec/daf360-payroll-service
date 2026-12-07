@@ -90,11 +90,20 @@ class PayrollSimulatorServiceNetGarantiTest {
 
     private static final BigDecimal CENT = new BigDecimal("0.01");
 
+    private static final PayrollSimulatorService.TaxOptions EXACT = new PayrollSimulatorService.TaxOptions(
+            null, null, null, PayrollSimulatorService.GrossUpMethod.EXACT);
+
+    /** Exact « net garanti » gross-up (the employee keeps exactly the net). */
+    private PayrollSimulatorService.PayrollResult fromGrossExact(String gross, List<PayrollRubrique> rubriques) {
+        return simulator.computeFromGross(new BigDecimal(gross), ps, tunisiaRates(), List.of(), rubriques,
+                "CDI", 22, false, 0, EXACT);
+    }
+
     @Test
     @DisplayName("Bulletin de juillet : brut TR ≈ 256,99, pas de CNSS, net à payer inchangé (≈ 1 200)")
     void payslipJuly_grossUpWithoutCnss() {
-        PayrollSimulatorService.PayrollResult base = fromGross("1514.755", List.of());
-        PayrollSimulatorService.PayrollResult r = fromGross("1514.755", List.of(ticketResto("198")));
+        PayrollSimulatorService.PayrollResult base = fromGrossExact("1514.755", List.of());
+        PayrollSimulatorService.PayrollResult r = fromGrossExact("1514.755", List.of(ticketResto("198")));
 
         PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
         assertThat(tr.gross()).isCloseTo(new BigDecimal("256.99"), within(CENT));
@@ -112,7 +121,7 @@ class PayrollSimulatorServiceNetGarantiTest {
     @DisplayName("Le brut TR laisse exactement 198 après la hausse d'IRPP et de CSS")
     void grossUp_keepsTheNet() {
         for (String gross : List.of("800", "1514.755", "3000", "9000")) {
-            PayrollSimulatorService.NetGarantiLine tr = fromGross(gross, List.of(ticketResto("198")))
+            PayrollSimulatorService.NetGarantiLine tr = fromGrossExact(gross, List.of(ticketResto("198")))
                     .netGarantiLines().get(0);
             BigDecimal kept = tr.gross().subtract(tr.irppPart()).subtract(tr.cssPart());
             // the IRPP base is rounded up to the dinar, so the kept net can exceed 198 by a few millimes
@@ -125,8 +134,8 @@ class PayrollSimulatorServiceNetGarantiTest {
     @Test
     @DisplayName("Totaux : brut + brut TR, 198 en retenue, charges patronales et CNSS inchangées")
     void grossUp_totals() {
-        PayrollSimulatorService.PayrollResult base = fromGross("3000", List.of());
-        PayrollSimulatorService.PayrollResult r = fromGross("3000", List.of(ticketResto("198")));
+        PayrollSimulatorService.PayrollResult base = fromGrossExact("3000", List.of());
+        PayrollSimulatorService.PayrollResult r = fromGrossExact("3000", List.of(ticketResto("198")));
         BigDecimal trGross = r.netGarantiLines().get(0).gross();
 
         assertThat(r.gross()).isEqualByComparingTo(base.gross().add(trGross));
@@ -143,7 +152,7 @@ class PayrollSimulatorServiceNetGarantiTest {
     @DisplayName("Net → brut : le net visé est le net à payer, le ticket s'ajoute par-dessus")
     void netToGross_targetsTheCashNet_voucherOnTop() {
         PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("1200"),
-                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0);
+                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, EXACT);
 
         assertThat(r.convergenceOk()).isTrue();
         assertThat(r.netInHand()).isCloseTo(new BigDecimal("1200"), within(new BigDecimal("0.06")));
@@ -199,9 +208,6 @@ class PayrollSimulatorServiceNetGarantiTest {
         PayrollSimulatorService.PayrollResult year = fromGross("1768.173", List.of(ticketResto("198")), 12);
         PayrollSimulatorService.PayrollResult r = fromGross("1768.173", List.of(ticketResto("198")), 6);
         PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
-        System.out.printf("AUGUST 6m: trGross=%s gross=%s irpp=%s charges=%s net=%s | 12m irpp=%s net=%s%n",
-                tr.gross(), r.gross(), r.irppAmount(), r.employeeCharges(), r.netInHand(),
-                year.irppAmount(), year.netInHand());
 
         // payslip: TR 225.514 · IRPP 116.730 · CNSS 171.159 + CSS 8.201 · net before rounding 1499.597
         assertThat(r.irppAmount()).isCloseTo(new BigDecimal("116.73"), within(new BigDecimal("6")));
@@ -217,9 +223,125 @@ class PayrollSimulatorServiceNetGarantiTest {
         PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("1500"),
                 ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, 6);
         BigDecimal salaryGross = r.gross().subtract(r.netGarantiLines().get(0).gross());
-        System.out.printf("AUGUST net->gross 6m: salaryGross=%s trGross=%s%n",
-                salaryGross, r.netGarantiLines().get(0).gross());
         assertThat(r.convergenceOk()).isTrue();
         assertThat(salaryGross).isCloseTo(new BigDecimal("1768.173"), within(new BigDecimal("10")));
+    }
+
+    // ── Méthode Sage : année projetée (cumul imposable + mois restants) et TR en un passage ──
+
+    private PayrollSimulatorService.PayrollResult fromGrossWith(String gross, List<PayrollRubrique> rubriques,
+                                                                PayrollSimulatorService.TaxOptions options) {
+        return simulator.computeFromGross(new BigDecimal(gross), ps, tunisiaRates(), List.of(), rubriques,
+                "CDI", 22, false, 0, options);
+    }
+
+    /** August payslip: imposable of July (hired 20/07) ≈ 0.8 month — what the payslip's IRPP implies. */
+    private static final PayrollSimulatorService.TaxOptions AUGUST = new PayrollSimulatorService.TaxOptions(
+            null, 8, new BigDecimal("1458.02"), PayrollSimulatorService.GrossUpMethod.SAGE);
+
+    @Test
+    @DisplayName("Bulletin d'août (août, cumul juillet 1458,02, TR façon Sage) : reproduit au centime près")
+    void payslipAugust_sageMethod_matchesThePayslip() {
+        PayrollSimulatorService.PayrollResult r = fromGrossWith("1768.173", List.of(ticketResto("198")), AUGUST);
+        PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
+
+        // payslip: TR 225.514 · imposable 1822.528 · IRPP 116.730 · CNSS 171.159 + CSS 8.201 · net 1499.597
+        assertThat(tr.gross()).isCloseTo(new BigDecimal("225.514"), within(new BigDecimal("0.15")));
+        assertThat(r.taxableBase()).isCloseTo(new BigDecimal("1822.528"), within(new BigDecimal("0.15")));
+        assertThat(r.irppAmount()).isCloseTo(new BigDecimal("116.730"), within(new BigDecimal("0.1")));
+        assertThat(r.employeeCharges()).isCloseTo(new BigDecimal("179.360"), within(new BigDecimal("0.02")));
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("1499.597"), within(new BigDecimal("0.1")));
+    }
+
+    @Test
+    @DisplayName("Sans cumul depuis janvier : le mois de paie seul ne change rien (année complète)")
+    void payMonthWithoutYtd_isTheFullYear() {
+        PayrollSimulatorService.PayrollResult def = fromGross("1768.173", List.of(ticketResto("198")));
+        PayrollSimulatorService.PayrollResult r = fromGrossWith("1768.173", List.of(ticketResto("198")),
+                new PayrollSimulatorService.TaxOptions(null, 8, null, null));
+        assertThat(r.irppAmount()).isEqualByComparingTo(def.irppAmount());
+        assertThat(r.netInHand()).isEqualByComparingTo(def.netInHand());
+    }
+
+    @Test
+    @DisplayName("Cumul = salaire constant depuis janvier : même IRPP que l'année complète")
+    void ytdOfAConstantSalary_isTheFullYear() {
+        PayrollSimulatorService.PayrollResult def = fromGross("1768.173", List.of());
+        BigDecimal sevenMonths = def.taxableBase().multiply(BigDecimal.valueOf(7));
+        PayrollSimulatorService.PayrollResult r = fromGrossWith("1768.173", List.of(),
+                new PayrollSimulatorService.TaxOptions(null, 8, sevenMonths, null));
+        assertThat(r.irppAmount()).isCloseTo(def.irppAmount(), within(new BigDecimal("0.01")));
+    }
+
+    @Test
+    @DisplayName("TR façon Sage (un passage) < TR exact ; l'exact laisse 198 au salarié")
+    void sageGrossUp_isBelowTheExactOne() {
+        PayrollSimulatorService.PayrollResult sage = fromGrossWith("1768.173", List.of(ticketResto("198")), AUGUST);
+        PayrollSimulatorService.PayrollResult exact = fromGrossWith("1768.173", List.of(ticketResto("198")),
+                new PayrollSimulatorService.TaxOptions(null, 8, new BigDecimal("1458.02"),
+                        PayrollSimulatorService.GrossUpMethod.EXACT));
+        PayrollSimulatorService.NetGarantiLine s = sage.netGarantiLines().get(0);
+        PayrollSimulatorService.NetGarantiLine e = exact.netGarantiLines().get(0);
+        assertThat(s.gross()).isLessThan(e.gross());
+        BigDecimal kept = e.gross().subtract(e.irppPart()).subtract(e.cssPart());
+        assertThat(kept).isCloseTo(new BigDecimal("198"), within(new BigDecimal("0.01")));
+    }
+
+    @Test
+    @DisplayName("TR façon Sage : le salarié garde un peu moins de 198, le net en espèces baisse de quelques dinars")
+    void sageGrossUp_cashNetSlightlyBelow() {
+        PayrollSimulatorService.PayrollResult base = fromGrossWith("1768.173", List.of(), AUGUST);
+        PayrollSimulatorService.PayrollResult r = fromGrossWith("1768.173", List.of(ticketResto("198")), AUGUST);
+        BigDecimal drop = base.netInHand().subtract(r.netInHand());
+        assertThat(drop).isPositive().isLessThan(new BigDecimal("6"));
+    }
+
+    @Test
+    @DisplayName("Net → brut façon Sage (net du bulletin d'août 1499,597) : retrouve le brut salaire 1768,173")
+    void netToGross_sage_findsTheAugustGross() {
+        PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("1499.597"),
+                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, AUGUST);
+        BigDecimal salaryGross = r.gross().subtract(r.netGarantiLines().get(0).gross());
+        assertThat(r.convergenceOk()).isTrue();
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("1499.597"), within(new BigDecimal("0.02")));
+        assertThat(salaryGross).isCloseTo(new BigDecimal("1768.173"), within(new BigDecimal("0.5")));
+    }
+
+    // ── Exemples d'avril 2026 (Sage) : TR exact par défaut, jours de TR ──
+
+    @Test
+    @DisplayName("Avril, TR complet (célibataire, brut hors TR 9727,961) : TR exact ≈ 333,49, IRPP ≈ 2977,07")
+    void april_fullVoucher_exactByDefault() {
+        PayrollSimulatorService.PayrollResult r = fromGross("9727.961", List.of(ticketResto("198")));
+        PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
+        // payslip: TR 333.485 · IRPP 2977.066 · CSS 44.766 · net before loans 5899.95
+        assertThat(tr.net()).isEqualByComparingTo("198");
+        assertThat(tr.gross()).isCloseTo(new BigDecimal("333.485"), within(new BigDecimal("1")));
+        assertThat(r.irppAmount()).isCloseTo(new BigDecimal("2977.066"), within(new BigDecimal("0.5")));
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("5899.95"), within(new BigDecimal("0.6")));
+    }
+
+    @Test
+    @DisplayName("Avril, 20 jours de TR (brut hors TR 5591,85) : net TR 180, brut TR ≈ 292,68, 198 retenus")
+    void april_twentyVoucherDays() {
+        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null, null, 20);
+        PayrollSimulatorService.PayrollResult full = fromGross("5591.85", List.of(ticketResto("198")));
+        PayrollSimulatorService.PayrollResult r = fromGrossWith("5591.85", List.of(ticketResto("198")), days20);
+        PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
+        assertThat(tr.net()).isEqualByComparingTo("180");
+        assertThat(tr.gross()).isCloseTo(new BigDecimal("292.677"), within(new BigDecimal("0.1")));
+        // the full 198 is still withheld: the cash net is 18 below the full-voucher month
+        assertThat(r.rubriquesDebit()).isEqualByComparingTo(full.rubriquesDebit());
+        assertThat(full.netInHand().subtract(r.netInHand())).isCloseTo(new BigDecimal("18"), within(new BigDecimal("0.05")));
+    }
+
+    @Test
+    @DisplayName("Net → brut avec 20 jours de TR : retrouve le net demandé")
+    void netToGross_twentyVoucherDays() {
+        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null, null, 20);
+        PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("3644.48"),
+                ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, days20);
+        assertThat(r.convergenceOk()).isTrue();
+        assertThat(r.netInHand()).isCloseTo(new BigDecimal("3644.48"), within(new BigDecimal("0.02")));
     }
 }
