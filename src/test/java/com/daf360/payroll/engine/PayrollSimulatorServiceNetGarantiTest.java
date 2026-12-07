@@ -307,12 +307,12 @@ class PayrollSimulatorServiceNetGarantiTest {
         assertThat(salaryGross).isCloseTo(new BigDecimal("1768.173"), within(new BigDecimal("0.5")));
     }
 
-    // ── Exemples d'avril 2026 (Sage) : TR exact par défaut, jours de TR ──
+    // ── Exemples d'avril 2026 (Sage) : TR exact (choisi explicitement : le défaut est ONE_PASS), jours de TR ──
 
     @Test
     @DisplayName("Avril, TR complet (célibataire, brut hors TR 9727,961) : TR exact ≈ 333,49, IRPP ≈ 2977,07")
-    void april_fullVoucher_exactByDefault() {
-        PayrollSimulatorService.PayrollResult r = fromGross("9727.961", List.of(ticketResto("198")));
+    void april_fullVoucher_exact() {
+        PayrollSimulatorService.PayrollResult r = fromGrossExact("9727.961", List.of(ticketResto("198")));
         PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
         // payslip: TR 333.485 · IRPP 2977.066 · CSS 44.766 · net before loans 5899.95
         assertThat(tr.net()).isEqualByComparingTo("198");
@@ -324,8 +324,9 @@ class PayrollSimulatorServiceNetGarantiTest {
     @Test
     @DisplayName("Avril, 20 jours de TR (brut hors TR 5591,85) : net TR 180, brut TR ≈ 292,68, 198 retenus")
     void april_twentyVoucherDays() {
-        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null, null, 20);
-        PayrollSimulatorService.PayrollResult full = fromGross("5591.85", List.of(ticketResto("198")));
+        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null,
+                PayrollSimulatorService.GrossUpMethod.EXACT, 20);
+        PayrollSimulatorService.PayrollResult full = fromGrossExact("5591.85", List.of(ticketResto("198")));
         PayrollSimulatorService.PayrollResult r = fromGrossWith("5591.85", List.of(ticketResto("198")), days20);
         PayrollSimulatorService.NetGarantiLine tr = r.netGarantiLines().get(0);
         assertThat(tr.net()).isEqualByComparingTo("180");

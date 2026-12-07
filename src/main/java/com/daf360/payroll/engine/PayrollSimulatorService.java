@@ -35,20 +35,36 @@ import java.util.List;
  * Existing rate-based charges (no formula set) and all legacy BenefitCatalogue rows
  * continue to work unchanged.
  *
- * <h3>« Net garanti » pay items (calc mode {@value #CALC_MODE_NET_GARANTI})</h3>
- * A fixed NET the employee receives in vouchers, grossed up on top of the salary — the Tunisian
- * meal voucher, rule read from the ARX payslips (« TICKETS RESTAURANTS » lines 600 / 800):
+ * <h3>« Net garanti » pay items (calc mode {@value #CALC_MODE_NET_GARANTI}) — the Tunisian meal voucher (TR)</h3>
+ * A fixed NET the employee receives in vouchers, grossed up on top of the salary (« TICKETS RESTAURANTS »
+ * lines 600 / 800 of the Sage payslips). Rule, all settings in {@link TrRule} / {@link TaxOptions}:
  * <pre>
- *   EXACT (default): Gross TR = smallest G with G − ΔIRPP(G) − ΔCSS(G) = net earned
- *   SAGE           : Gross TR = net + ΔIRPP(net) + ΔCSS(net)          (one pass)
+ *   face value / day  = TrRule.faceValuePerDay, default configured amount / {@value #FULL_VOUCHER_DAYS} (198 / 22 = 9)
+ *   net TR            = voucher days × face value            (default days = {@value #FULL_VOUCHER_DAYS})
+ *   withheld          = the configured amount (« AVANCE TR »), deducted at the end of the payslip
+ *   TR gross G        = gross-up of the net, subject to IRPP and CSS:
+ *     ONE_PASS (default): G = net + ΔIRPP(net) + ΔCSS(net)    — no tax on the tax, as on the Sage slip
+ *     EXACT             : smallest G with G − ΔIRPP(G) − ΔCSS(G) = net (the employee keeps exactly the net)
  * </pre>
- * EXACT matches the April 2026 Sage payslips (full voucher: 332.76 vs 332.48–333.49). The net earned
- * is the configured amount (198) × voucher days / {@value #FULL_VOUCHER_DAYS} (all days by default);
- * the full configured amount is still withheld (« AVANCE TR »), so a short month lowers the cash net.
- * No CNSS (employee or employer) on the voucher: the CNSS base stays the salary without it. The
- * whole gross TR is added to the taxable base (IRPP and CSS), and the net is withheld from the
- * cash net, since it is paid in vouchers — so the cash net is the same as without the voucher.
- * A net→gross simulation therefore targets the cash net, exactly as without the voucher.
+ * <b>CNSS on the TR excess</b> (legal rule: the part of the voucher above {@code cnssExemptPerDay}, 8 DT/day,
+ * is subject to CNSS). Excess base E = days × max(0, face value − cnssExemptPerDay) (22 × 1 = 22). Its CNSS
+ * is the increase of every ordinary (salary-based) social charge when E is added to the social base:
+ * C_ee = ΔchargesEE(E), C_er = ΔchargesER(E) (Tunisia: 9.68 % / 16.57 % + AT 1 %). {@link TrCnssExcessMode}:
+ * <ul>
+ *   <li>{@code NONE}: nothing applied, nothing reported — the behaviour before this setting existed.</li>
+ *   <li>{@code ACCRUED_YEAR_END} (default): the payslip is identical to NONE (the Sage slip: CNSS base =
+ *       salary only); C_ee / C_er of the month and the year-to-date totals are only reported
+ *       ({@link TrCnssExcess}, « CNSS TR à régulariser »). With {@code settleTrCnssInDecember} and pay month
+ *       12, the year-to-date employee share is added to the December CNSS deduction (cash net only: the
+ *       IRPP and CSS of December are not recomputed).</li>
+ *   <li>{@code MONTHLY}: C_ee is deducted on each payslip (CNSS base = salary + E) and C_er added to the
+ *       employer charges. The gross-up covers it: with H the taxable part found by the gross-up method
+ *       above (taxes on H), G = H + C_ee, so G − C_ee − ΔIRPP(H) − ΔCSS(H) = H − tax(H) (EXACT: = net).
+ *       Taxable base += G − C_ee = H (the CNSS is deductible).</li>
+ * </ul>
+ * The IRPP tax period ({@link TaxOptions#payMonth()} + {@link TaxOptions#priorTaxableYtd()} = « cumul
+ * annuel », else × {@code taxMonths}, else × 12) applies to the TR gross-up as to the salary.
+ * A net→gross simulation targets the cash net.
  */
 @Service
 public class PayrollSimulatorService {
@@ -68,52 +84,166 @@ public class PayrollSimulatorService {
     }
 
     /**
-     * How the meal voucher (« net garanti ») gross is computed.
+     * How the meal voucher (« net garanti ») gross is computed ({@code trGrossMethod}).
      * <ul>
-     *   <li>{@code EXACT} (default): smallest gross that leaves exactly the net after IRPP and CSS —
-     *       what the April 2026 Sage payslips show.</li>
-     *   <li>{@code SAGE}: one pass — gross = net + the IRPP and CSS due on the net (the tax on that
-     *       tax is not grossed up). Kept as an option; it matched one August payslip only.</li>
+     *   <li>{@code ONE_PASS} (default): gross = net + the IRPP and CSS due on the net, the tax on that tax
+     *       is not grossed up — the Sage payslip of August 2026 (TR 225.514).</li>
+     *   <li>{@code EXACT}: smallest gross that leaves exactly the net after IRPP and CSS — the April 2026
+     *       Sage payslips (TR 333.485).</li>
+     *   <li>{@code SAGE}: former name of {@code ONE_PASS}, kept for existing callers.</li>
      * </ul>
      */
-    public enum GrossUpMethod { SAGE, EXACT }
+    public enum GrossUpMethod {
+        ONE_PASS, EXACT,
+        /** @deprecated same as {@link #ONE_PASS}. */
+        @Deprecated SAGE;
+
+        /** "EXACT" → EXACT; "ONE_PASS" / "SAGE" → ONE_PASS; null, blank or unknown → null (= the default). */
+        public static GrossUpMethod parse(String value) {
+            if (value == null || value.isBlank()) return null;
+            String v = value.trim().toUpperCase(java.util.Locale.ROOT);
+            if (v.equals("EXACT")) return EXACT;
+            if (v.equals("ONE_PASS") || v.equals("SAGE")) return ONE_PASS;
+            return null;
+        }
+    }
+
+    /** What is done with the CNSS on the part of the meal voucher above {@code cnssExemptPerDay}. */
+    public enum TrCnssExcessMode {
+        /** Nothing applied, nothing reported. */
+        NONE,
+        /** Deducted on each payslip (CNSS base = salary + excess), the gross-up covers it. */
+        MONTHLY,
+        /** Default: payslip as NONE, the CNSS due is only reported and accumulated (year-end settlement). */
+        ACCRUED_YEAR_END;
+
+        /** Case-insensitive name; null, blank or unknown → null (= the default). */
+        public static TrCnssExcessMode parse(String value) {
+            if (value == null || value.isBlank()) return null;
+            try {
+                return valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+    }
+
+    /** Default CNSS-exempt part of the meal voucher, per day (DT). */
+    public static final BigDecimal DEFAULT_CNSS_EXEMPT_PER_DAY = new BigDecimal("8");
 
     /**
-     * Tax-period options of a simulation (all optional).
+     * Meal voucher (TR) rule settings, all optional — null = default.
+     *
+     * @param faceValuePerDay        ticket face value per day; null = configured amount / {@value #FULL_VOUCHER_DAYS}.
+     * @param cnssExemptPerDay       part of the face value exempt from CNSS per day; null = 8.
+     * @param cnssOnTrExcessMode     null = {@link TrCnssExcessMode#ACCRUED_YEAR_END}.
+     * @param settleTrCnssInDecember ACCRUED_YEAR_END only: in December (pay month 12) deduct the year-to-date
+     *                               employee share from the cash net. null = false.
+     * @param priorAccruedEmployee   employee CNSS on the excess already accrued this year before the pay month.
+     * @param priorAccruedEmployer   employer CNSS on the excess already accrued this year before the pay month.
+     */
+    public record TrRule(BigDecimal faceValuePerDay, BigDecimal cnssExemptPerDay,
+                         TrCnssExcessMode cnssOnTrExcessMode, Boolean settleTrCnssInDecember,
+                         BigDecimal priorAccruedEmployee, BigDecimal priorAccruedEmployer) {
+        public static final TrRule DEFAULT = new TrRule(null, null, null, null, null, null);
+
+        public static TrRule ofMode(TrCnssExcessMode mode) {
+            return new TrRule(null, null, mode, null, null, null);
+        }
+
+        TrCnssExcessMode mode() {
+            return cnssOnTrExcessMode != null ? cnssOnTrExcessMode : TrCnssExcessMode.ACCRUED_YEAR_END;
+        }
+
+        BigDecimal exemptPerDay() {
+            return cnssExemptPerDay != null ? cnssExemptPerDay : DEFAULT_CNSS_EXEMPT_PER_DAY;
+        }
+
+        boolean settleInDecember() {
+            return Boolean.TRUE.equals(settleTrCnssInDecember);
+        }
+
+        BigDecimal priorEmployee() {
+            return priorAccruedEmployee != null ? priorAccruedEmployee : BigDecimal.ZERO;
+        }
+
+        BigDecimal priorEmployer() {
+            return priorAccruedEmployer != null ? priorAccruedEmployer : BigDecimal.ZERO;
+        }
+    }
+
+    /**
+     * Tax-period and meal-voucher options of a simulation (all optional).
      *
      * @param taxMonths       months of the tax year paid when no year-to-date is given (1–12, null = 12):
      *                        the salary is assumed constant over those months.
-     * @param payMonth        month simulated (1–12). Used with {@code priorTaxableYtd}.
-     * @param priorTaxableYtd taxable income already paid this year before {@code payMonth}. When given
-     *                        (with payMonth), the year's income is projected like Sage does:
+     * @param payMonth        month simulated (1–12, « payrollMonth »). Used with {@code priorTaxableYtd}.
+     * @param priorTaxableYtd taxable income already paid this year before {@code payMonth} (« ytdImposablePaid »).
+     *                        When given (with payMonth), the year's income is projected like Sage does:
      *                        priorTaxableYtd + taxable × months left (payMonth..December), and the month
      *                        bears its share of the IRPP of that projected year.
-     * @param grossUp         meal voucher gross-up method, null = {@link GrossUpMethod#EXACT}.
-     * @param voucherDays     meal voucher days earned this month (null = {@value #FULL_VOUCHER_DAYS},
-     *                        a full month): the net grossed up is amount × days / {@value #FULL_VOUCHER_DAYS}.
+     * @param grossUp         meal voucher gross-up method ({@code trGrossMethod}), null = {@link GrossUpMethod#ONE_PASS}.
+     * @param voucherDays     meal voucher days earned this month (null = {@value #FULL_VOUCHER_DAYS}, a full month).
+     * @param tr              meal voucher rule settings, null = {@link TrRule#DEFAULT}.
      */
     public record TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd,
-                             GrossUpMethod grossUp, Integer voucherDays) {
-        public static final TaxOptions DEFAULT = new TaxOptions(null, null, null, null, null);
+                             GrossUpMethod grossUp, Integer voucherDays, TrRule tr) {
+        public static final TaxOptions DEFAULT = new TaxOptions(null, null, null, null, null, null);
 
         public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp) {
-            this(taxMonths, payMonth, priorTaxableYtd, grossUp, null);
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, null, null);
+        }
+
+        public TaxOptions(Integer taxMonths, Integer payMonth, BigDecimal priorTaxableYtd, GrossUpMethod grossUp,
+                          Integer voucherDays) {
+            this(taxMonths, payMonth, priorTaxableYtd, grossUp, voucherDays, null);
         }
 
         public static TaxOptions ofTaxMonths(Integer taxMonths) {
-            return new TaxOptions(taxMonths, null, null, null, null);
+            return new TaxOptions(taxMonths, null, null, null, null, null);
         }
 
-        /** Net earned for a voucher of the given configured amount. */
+        TrRule trRule() {
+            return tr != null ? tr : TrRule.DEFAULT;
+        }
+
+        /** Voucher days of the month: null / negative = a full month. */
+        int days() {
+            return voucherDays == null || voucherDays < 0 ? FULL_VOUCHER_DAYS : voucherDays;
+        }
+
+        /** Face value per day of a voucher of the given configured amount. */
+        BigDecimal faceValue(BigDecimal amount) {
+            BigDecimal fv = trRule().faceValuePerDay();
+            return fv != null ? fv : amount.divide(BigDecimal.valueOf(FULL_VOUCHER_DAYS), SCALE, RoundingMode.HALF_UP);
+        }
+
+        /** Net earned for a voucher of the given configured amount: days × face value. */
         BigDecimal voucherNet(BigDecimal amount) {
+            BigDecimal fv = trRule().faceValuePerDay();
+            if (fv != null) return fv.multiply(BigDecimal.valueOf(days())).setScale(SCALE, RoundingMode.HALF_UP);
+            // default face value = amount / 22: computed as amount × days / 22 (one rounding, as before)
             if (voucherDays == null || voucherDays < 0) return amount;
             return amount.multiply(BigDecimal.valueOf(voucherDays))
                     .divide(BigDecimal.valueOf(FULL_VOUCHER_DAYS), SCALE, RoundingMode.HALF_UP);
         }
 
+        /** CNSS excess base of a voucher: days × max(0, face value − exempt per day). */
+        BigDecimal cnssExcessBase(BigDecimal amount) {
+            BigDecimal perDay = faceValue(amount).subtract(trRule().exemptPerDay());
+            if (perDay.signum() <= 0) return BigDecimal.ZERO;
+            return perDay.multiply(BigDecimal.valueOf(days())).setScale(SCALE, RoundingMode.HALF_UP);
+        }
+
         /** True when the voucher earned equals the amount withheld (the cash net does not move). */
         boolean fullVoucher() {
-            return voucherDays == null || voucherDays == FULL_VOUCHER_DAYS;
+            return (voucherDays == null || voucherDays == FULL_VOUCHER_DAYS) && trRule().faceValuePerDay() == null;
+        }
+
+        /** December settlement of the accrued TR CNSS applies to this simulation. */
+        boolean settlesTrCnss() {
+            return trRule().mode() == TrCnssExcessMode.ACCRUED_YEAR_END && trRule().settleInDecember()
+                    && payMonth != null && payMonth == 12;
         }
 
         TaxPeriod period() {
@@ -125,7 +255,7 @@ public class PayrollSimulatorService {
         }
 
         boolean exactGrossUp() {
-            return grossUp != GrossUpMethod.SAGE;
+            return grossUp == GrossUpMethod.EXACT;
         }
     }
 
@@ -288,9 +418,11 @@ public class PayrollSimulatorService {
         // top in the final pass — their gross-up leaves the cash net unchanged, so they never change
         // the base gross found. SAGE one-pass gross-up: the employee keeps a bit less than the net, so
         // the cash net does move — the items stay in while solving (the target is still the cash net).
-        // Fewer voucher days than a full month: the full amount is still withheld, so the cash net
-        // moves — keep the items in while solving then too.
-        List<PayrollRubrique> salaryRubriques = exact && o.fullVoucher()
+        // Fewer voucher days than a full month (or an explicit face value): the amount withheld differs
+        // from the net, so the cash net moves — keep the items in while solving then too. Same for the
+        // December settlement of the accrued TR CNSS, which lowers the cash net.
+        // MONTHLY CNSS on the TR excess needs no special case: the EXACT gross covers it (G = H + C_ee).
+        List<PayrollRubrique> salaryRubriques = exact && o.fullVoucher() && !o.settlesTrCnss()
                 ? rubriques.stream().filter(r -> !isNetGaranti(r)).toList()
                 : rubriques;
 
@@ -446,34 +578,59 @@ public class PayrollSimulatorService {
         BigDecimal reportedEmployeeCharges = employeeCharges.add(base2EmployeeTotal);
 
         // « Net garanti » items (meal voucher): grossed up on top of the salary computed above.
+        // Social (CNSS) base of the salary: gross widened by the credits subject to social charges.
+        BigDecimal socialBase = gross.add(socialChargeAdj.signum() > 0 ? socialChargeAdj : BigDecimal.ZERO);
+        TrCnssExcessMode cnssMode = options.trRule().mode();
         List<NetGarantiLine> netGarantiLines = new ArrayList<>();
+        BigDecimal excessBaseTotal = BigDecimal.ZERO;
+        BigDecimal excessEeTotal = BigDecimal.ZERO, excessErTotal = BigDecimal.ZERO;
         if (!netGaranti.isEmpty()) {
             BigDecimal runningTaxable = taxableBase;
             Irpp runningIrpp = irppCalc;
             Base2Charges runningBase2 = base2Charges;
             BigDecimal totalWithheld = BigDecimal.ZERO;
-            BigDecimal totalNet = BigDecimal.ZERO, totalGross = BigDecimal.ZERO, totalCss = BigDecimal.ZERO;
+            BigDecimal totalGross = BigDecimal.ZERO, totalCss = BigDecimal.ZERO;
             for (PayrollRubrique r : netGaranti) {
                 BigDecimal withheld = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
                 if (withheld.signum() <= 0) continue;
                 BigDecimal net = options.voucherNet(withheld);
                 totalWithheld = totalWithheld.add(withheld);
 
-                BigDecimal lineGross = exactGrossUp
+                // CNSS on the part above the exempt amount per day: the increase of the salary-based
+                // charges when the excess is added to the social base (NONE: not computed at all).
+                BigDecimal excessBase = BigDecimal.ZERO, excessEe = BigDecimal.ZERO, excessEr = BigDecimal.ZERO;
+                if (cnssMode != TrCnssExcessMode.NONE) {
+                    excessBase = options.cnssExcessBase(withheld);
+                    if (excessBase.signum() > 0) {
+                        Charges before = chargesOn(socialBase.add(excessBaseTotal), ordinaryRates, contractType, joursTravailes);
+                        Charges after = chargesOn(socialBase.add(excessBaseTotal).add(excessBase),
+                                ordinaryRates, contractType, joursTravailes);
+                        excessEe = after.employee().subtract(before.employee());
+                        excessEr = after.employer().subtract(before.employer());
+                    }
+                }
+                boolean monthly = cnssMode == TrCnssExcessMode.MONTHLY;
+
+                // H = taxable part of the gross (taxes on H only); MONTHLY adds the CNSS it bears on top.
+                BigDecimal taxablePart = exactGrossUp
                         ? grossUp(net, runningTaxable, runningIrpp, runningBase2,
                                   ps, isMarried, children, months, base2Rates)
                         : grossUpOnePass(net, runningTaxable,
                                   ps, isMarried, children, months, base2Rates);
-                BigDecimal nextTaxable = runningTaxable.add(lineGross);
+                BigDecimal lineGross = monthly ? taxablePart.add(excessEe) : taxablePart;
+                BigDecimal nextTaxable = runningTaxable.add(taxablePart);
                 Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children, months);
                 Base2Charges nextBase2 = base2Charges(nextIrpp.base2Monthly(), base2Rates);
                 BigDecimal irppPart = nextIrpp.monthly().subtract(runningIrpp.monthly());
                 BigDecimal cssPart = nextBase2.employee().subtract(runningBase2.employee());
 
-                netGarantiLines.add(new NetGarantiLine(r, net, irppPart, cssPart, lineGross));
-                totalNet = totalNet.add(net);
+                netGarantiLines.add(new NetGarantiLine(r, net, irppPart, cssPart, lineGross,
+                        excessBase, excessEe, excessEr, monthly));
                 totalGross = totalGross.add(lineGross);
                 totalCss = totalCss.add(cssPart);
+                excessBaseTotal = excessBaseTotal.add(excessBase);
+                excessEeTotal = excessEeTotal.add(excessEe);
+                excessErTotal = excessErTotal.add(excessEr);
                 runningTaxable = nextTaxable;
                 runningIrpp = nextIrpp;
                 runningBase2 = nextBase2;
@@ -482,21 +639,45 @@ public class PayrollSimulatorService {
             if (!netGarantiLines.isEmpty()) {
                 BigDecimal base2ErDelta = runningBase2.employer().subtract(base2Charges.employer());
                 BigDecimal irppDelta = runningIrpp.monthly().subtract(irpp);
+                // CNSS on the excess applied on this payslip only in MONTHLY mode.
+                BigDecimal appliedEe = cnssMode == TrCnssExcessMode.MONTHLY ? excessEeTotal : BigDecimal.ZERO;
+                BigDecimal appliedEr = cnssMode == TrCnssExcessMode.MONTHLY ? excessErTotal : BigDecimal.ZERO;
 
-                // No CNSS on the voucher: the whole gross is taxable, the net (paid in vouchers)
-                // is withheld from the cash net — like the payslip's « TICKETS RESTAURANTS » retenue.
+                // The whole gross is added; the taxable base grows by the gross less the CNSS it bears;
+                // the net (paid in vouchers) is withheld from the cash net — the payslip's « TICKETS
+                // RESTAURANTS » retenue.
                 gross = gross.add(totalGross);
                 taxableBase = runningTaxable;
                 netTaxable = runningTaxable;
                 irpp = runningIrpp.monthly();
-                reportedEmployeeCharges = reportedEmployeeCharges.add(totalCss);
+                reportedEmployeeCharges = reportedEmployeeCharges.add(totalCss).add(appliedEe);
                 totalDebit = totalDebit.add(totalWithheld);
-                employerCharges = employerCharges.add(base2ErDelta);
-                // gross-up keeps the cash net unchanged (to the rounding of the IRPP base)
-                netInHand = netInHand.add(totalGross).subtract(irppDelta).subtract(totalCss).subtract(totalWithheld)
+                employerCharges = employerCharges.add(base2ErDelta).add(appliedEr);
+                // EXACT gross-up keeps the cash net unchanged (to the rounding of the IRPP base)
+                netInHand = netInHand.add(totalGross).subtract(appliedEe).subtract(irppDelta).subtract(totalCss)
+                        .subtract(totalWithheld)
                         .setScale(SCALE, RoundingMode.HALF_UP);
-                loadedCost = loadedCost.add(totalGross).add(base2ErDelta);
+                loadedCost = loadedCost.add(totalGross).add(base2ErDelta).add(appliedEr);
             }
+        }
+
+        // Report of the CNSS on the TR excess (« CNSS TR à régulariser »), and the optional December
+        // settlement of the accrued employee share (ACCRUED_YEAR_END only, cash net only).
+        TrCnssExcess trCnss = null;
+        if (cnssMode != TrCnssExcessMode.NONE && (!netGarantiLines.isEmpty() || options.settlesTrCnss())) {
+            TrRule rule = options.trRule();
+            boolean accrued = cnssMode == TrCnssExcessMode.ACCRUED_YEAR_END;
+            BigDecimal ytdEe = rule.priorEmployee().add(accrued ? excessEeTotal : BigDecimal.ZERO);
+            BigDecimal ytdEr = rule.priorEmployer().add(accrued ? excessErTotal : BigDecimal.ZERO);
+            BigDecimal settled = BigDecimal.ZERO;
+            if (options.settlesTrCnss() && ytdEe.signum() > 0) {
+                settled = ytdEe;
+                reportedEmployeeCharges = reportedEmployeeCharges.add(settled);
+                netInHand = netInHand.subtract(settled).setScale(SCALE, RoundingMode.HALF_UP);
+            }
+            BigDecimal cnssBase = cnssMode == TrCnssExcessMode.MONTHLY ? socialBase.add(excessBaseTotal) : socialBase;
+            trCnss = new TrCnssExcess(cnssMode, rule.exemptPerDay(), excessBaseTotal, excessEeTotal, excessErTotal,
+                    ytdEe, ytdEr, settled, cnssBase);
         }
 
         return new PayrollResult(
@@ -504,7 +685,17 @@ public class PayrollSimulatorService {
                 irpp, reportedEmployeeCharges, employerCharges,
                 taxableCredit.add(nonTaxableCredit), totalDebit, employerShareTotal,
                 iterations, convergenceOk,
-                eval.evaluatedRubriques(), List.copyOf(netGarantiLines));
+                eval.evaluatedRubriques(), List.copyOf(netGarantiLines), trCnss);
+    }
+
+    private record Charges(BigDecimal employee, BigDecimal employer) {}
+
+    /** Ordinary (salary-based) social charges on a social base — same evaluation as the salary's. */
+    private Charges chargesOn(BigDecimal base, List<SocialChargeRate> ordinaryRates, String contractType,
+                              int joursTravailes) {
+        TopologicalEvaluator.EvaluationResult r =
+                topologicalEvaluator.evaluate(base, ordinaryRates, contractType, List.of(), joursTravailes);
+        return new Charges(r.totalChargesEE(), r.totalChargesER());
     }
 
     /** Monthly IRPP and monthly base2 (CSS base) for a monthly taxable base. */
@@ -660,7 +851,9 @@ public class PayrollSimulatorService {
             boolean convergenceOk,
             List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques,
             /** « Net garanti » items applied (meal voucher), with their gross-up breakdown. */
-            List<NetGarantiLine> netGarantiLines
+            List<NetGarantiLine> netGarantiLines,
+            /** CNSS on the meal voucher excess (null: mode NONE or no voucher). */
+            TrCnssExcess trCnssExcess
     ) {
         /** Result without any « net garanti » item. */
         public PayrollResult(BigDecimal netInHand, BigDecimal netTaxable, BigDecimal taxableBase,
@@ -671,18 +864,62 @@ public class PayrollSimulatorService {
                              List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques) {
             this(netInHand, netTaxable, taxableBase, gross, loadedCost, irppAmount, employeeCharges,
                     employerCharges, rubriquesCredit, rubriquesDebit, employerShareRubriques,
-                    iterationsUsed, convergenceOk, evaluatedRubriques, List.of());
+                    iterationsUsed, convergenceOk, evaluatedRubriques, List.of(), null);
+        }
+
+        /** Result without the TR CNSS report. */
+        public PayrollResult(BigDecimal netInHand, BigDecimal netTaxable, BigDecimal taxableBase,
+                             BigDecimal gross, BigDecimal loadedCost, BigDecimal irppAmount,
+                             BigDecimal employeeCharges, BigDecimal employerCharges,
+                             BigDecimal rubriquesCredit, BigDecimal rubriquesDebit,
+                             BigDecimal employerShareRubriques, int iterationsUsed, boolean convergenceOk,
+                             List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques,
+                             List<NetGarantiLine> netGarantiLines) {
+            this(netInHand, netTaxable, taxableBase, gross, loadedCost, irppAmount, employeeCharges,
+                    employerCharges, rubriquesCredit, rubriquesDebit, employerShareRubriques,
+                    iterationsUsed, convergenceOk, evaluatedRubriques, netGarantiLines, null);
         }
     }
 
     /**
-     * One « net garanti » item grossed up: {@code gross ≈ net + irppPart + cssPart}.
+     * One « net garanti » item grossed up: {@code gross ≈ net + irppPart + cssPart (+ cnssExcessEmployee
+     * when cnssApplied)}.
      *
-     * @param net      guaranteed net (e.g. 198), withheld from the cash net (paid in vouchers)
-     * @param irppPart IRPP increase caused by the gross
-     * @param cssPart  employee CSS increase caused by the gross
-     * @param gross    amount added to the salary's gross (and to the taxable base — no CNSS)
+     * @param net                guaranteed net (e.g. 198), withheld from the cash net (paid in vouchers)
+     * @param irppPart           IRPP increase caused by the gross
+     * @param cssPart            employee CSS increase caused by the gross
+     * @param gross              amount added to the salary's gross (payslip line 600)
+     * @param cnssExcessBase     days × (face value − CNSS-exempt part per day), 0 in mode NONE
+     * @param cnssExcessEmployee employee CNSS on that excess for the month (applied or only accrued)
+     * @param cnssExcessEmployer employer CNSS on that excess for the month (applied or only accrued)
+     * @param cnssApplied        true in mode MONTHLY: the CNSS is on this payslip, the gross covers it
      */
     public record NetGarantiLine(PayrollRubrique rubrique, BigDecimal net,
-                                 BigDecimal irppPart, BigDecimal cssPart, BigDecimal gross) {}
+                                 BigDecimal irppPart, BigDecimal cssPart, BigDecimal gross,
+                                 BigDecimal cnssExcessBase, BigDecimal cnssExcessEmployee,
+                                 BigDecimal cnssExcessEmployer, boolean cnssApplied) {
+        public NetGarantiLine(PayrollRubrique rubrique, BigDecimal net,
+                              BigDecimal irppPart, BigDecimal cssPart, BigDecimal gross) {
+            this(rubrique, net, irppPart, cssPart, gross, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false);
+        }
+    }
+
+    /**
+     * CNSS on the meal voucher part above the exempt amount per day, for the month simulated.
+     *
+     * @param mode                MONTHLY (on the payslip) or ACCRUED_YEAR_END (reported only)
+     * @param exemptPerDay        CNSS-exempt part of the face value per day used (8)
+     * @param excessBase          days × max(0, face value − exemptPerDay) of the month
+     * @param employee            employee CNSS on the excess of the month
+     * @param employer            employer CNSS on the excess of the month (always reported separately)
+     * @param accruedEmployeeYtd  ACCRUED_YEAR_END: employee share accrued this year including this month
+     *                            (« CNSS TR à régulariser »); MONTHLY: the prior accrued given, unchanged
+     * @param accruedEmployerYtd  same for the employer share
+     * @param settledEmployee     employee share deducted on this payslip by the December settlement, else 0
+     * @param cnssBase            CNSS base of the payslip (salary social base, + the excess in MONTHLY)
+     */
+    public record TrCnssExcess(TrCnssExcessMode mode, BigDecimal exemptPerDay, BigDecimal excessBase,
+                               BigDecimal employee, BigDecimal employer,
+                               BigDecimal accruedEmployeeYtd, BigDecimal accruedEmployerYtd,
+                               BigDecimal settledEmployee, BigDecimal cnssBase) {}
 }

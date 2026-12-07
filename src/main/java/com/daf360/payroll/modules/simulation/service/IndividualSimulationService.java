@@ -163,8 +163,15 @@ public class IndividualSimulationService {
         // Tax period: year-to-date taxable is in the input currency, like the net/gross entered.
         java.math.BigDecimal priorYtd = req.priorTaxableYtd() == null ? null
                 : fxEntryService.convert(req.priorTaxableYtd(), req.inputCurrency(), fx.currency(), req.paysId());
+        // Meal voucher amounts (face value, accrued TR CNSS) are in the input currency too.
+        PayrollSimulatorService.TrRule trRule = new PayrollSimulatorService.TrRule(
+                toWorking(req.trFaceValuePerDay(), req, fx), toWorking(req.cnssExemptPerDay(), req, fx),
+                PayrollSimulatorService.TrCnssExcessMode.parse(req.cnssOnTrExcessMode()),
+                req.settleTrCnssInDecember(),
+                toWorking(req.priorTrCnssAccruedEmployee(), req, fx), toWorking(req.priorTrCnssAccruedEmployer(), req, fx));
         PayrollSimulatorService.TaxOptions taxOptions = new PayrollSimulatorService.TaxOptions(
-                req.taxMonths(), req.payMonth(), priorYtd, grossUpMethod(req.voucherGrossUp()), req.voucherDays());
+                req.taxMonths(), req.payMonth(), priorYtd,
+                PayrollSimulatorService.GrossUpMethod.parse(req.voucherGrossUp()), req.voucherDays(), trRule);
 
         PayrollSimulatorService.PayrollResult result;
         if (mode == SimulationMode.BRUT_TO_NET) {
@@ -187,11 +194,10 @@ public class IndividualSimulationService {
                 rawInputNet, rawInputGross, grade, discipline, isMarried, children);
     }
 
-    /** "SAGE" → one-pass gross-up; anything else (null included) → exact net guaranteed. */
-    private static PayrollSimulatorService.GrossUpMethod grossUpMethod(String value) {
-        return "SAGE".equalsIgnoreCase(value)
-                ? PayrollSimulatorService.GrossUpMethod.SAGE
-                : PayrollSimulatorService.GrossUpMethod.EXACT;
+    /** An amount typed in the input currency, in the working currency (null stays null). */
+    private java.math.BigDecimal toWorking(java.math.BigDecimal amount, SimulationRequest req,
+                                           FxSnapshotService.FxSnapshot fx) {
+        return amount == null ? null : fxEntryService.convert(amount, req.inputCurrency(), fx.currency(), req.paysId());
     }
 
     private SimulationResultDto persist(SimulationRequest req, Long simulatedBy,

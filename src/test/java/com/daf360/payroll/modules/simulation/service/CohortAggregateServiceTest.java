@@ -362,14 +362,14 @@ class CohortAggregateServiceTest {
         List<String> codes = id == 2L ? List.of("BEN_T") : null;   // own selection vs all (DEC5)
 
         SimulationRequest now = new SimulationRequest(TN, byId(id).salaireNetRh(), id, null, 22, codes, null, null,
-                null, null, null, null, SimulationMode.NET_TO_BRUT, null, null, null, null, null, null, null);
+                null, null, null, null, SimulationMode.NET_TO_BRUT, null, null, null, null, null, null, null, null, null, null, null, null, null);
         assertSame(individual.compute(now).result(), row.current());
 
         SimulationRequest next = base.equals("NET")
                 ? new SimulationRequest(TN, apply(type, new BigDecimal(value), byId(id).salaireNetRh()), id, null, 22,
-                    codes, null, null, null, null, null, null, SimulationMode.NET_TO_BRUT, null, null, null, null, null, null, null)
+                    codes, null, null, null, null, null, null, SimulationMode.NET_TO_BRUT, null, null, null, null, null, null, null, null, null, null, null, null, null)
                 : new SimulationRequest(TN, null, id, null, 22, codes, null, null, null, null, null, null,
-                    SimulationMode.BRUT_TO_NET, apply(type, new BigDecimal(value), row.current().gross()), null, null, null, null, null, null);
+                    SimulationMode.BRUT_TO_NET, apply(type, new BigDecimal(value), row.current().gross()), null, null, null, null, null, null, null, null, null, null, null, null);
         assertSame(individual.compute(next).result(), row.projected());
     }
 

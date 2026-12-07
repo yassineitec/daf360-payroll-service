@@ -12,7 +12,8 @@ import java.util.Map;
  * Lines stored in {@code simulation_results.rubriques_applied} (JSON), shared by the individual
  * and cohort simulations: ordinary pay items with their amount, then « net garanti » items (meal
  * voucher) whose {@code amount} is the gross added to the salary, with the gross-up breakdown
- * ({@code net}, {@code irppPart}, {@code cssPart}).
+ * ({@code net}, {@code irppPart}, {@code cssPart}, and the CNSS on the part above the exempt amount
+ * per day: {@code cnssExcess*}, plus the month / year-to-date report {@code trCnssExcess}).
  */
 final class SimulationRubriqueLines {
 
@@ -31,8 +32,30 @@ final class SimulationRubriqueLines {
             m.put("net",      l.net());
             m.put("irppPart", l.irppPart());
             m.put("cssPart",  l.cssPart());
+            if (l.cnssExcessBase().signum() > 0) {
+                m.put("cnssExcessBase",     l.cnssExcessBase());
+                m.put("cnssExcessEmployee", l.cnssExcessEmployee());
+                m.put("cnssExcessEmployer", l.cnssExcessEmployer());
+                m.put("cnssApplied",        l.cnssApplied());
+            }
             lines.add(m);
         });
+        // CNSS on the meal voucher excess (« CNSS TR à régulariser »): on the first voucher line.
+        PayrollSimulatorService.TrCnssExcess tr = result.trCnssExcess();
+        if (tr != null) {
+            Map<String, Object> report = new HashMap<>();
+            report.put("mode",               tr.mode().name());
+            report.put("exemptPerDay",       tr.exemptPerDay());
+            report.put("excessBase",         tr.excessBase());
+            report.put("employee",           tr.employee());
+            report.put("employer",           tr.employer());
+            report.put("accruedEmployeeYtd", tr.accruedEmployeeYtd());
+            report.put("accruedEmployerYtd", tr.accruedEmployerYtd());
+            report.put("settledEmployee",    tr.settledEmployee());
+            report.put("cnssBase",           tr.cnssBase());
+            lines.stream().filter(m -> PayrollSimulatorService.CALC_MODE_NET_GARANTI.equals(m.get("calcMode")))
+                    .findFirst().ifPresent(m -> m.put("trCnssExcess", report));
+        }
         return lines;
     }
 
