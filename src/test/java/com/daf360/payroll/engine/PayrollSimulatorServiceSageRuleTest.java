@@ -109,7 +109,7 @@ class PayrollSimulatorServiceSageRuleTest {
                 List.of(), "CDI", 22, false, 0, TaxOptions.DEFAULT);
         PayrollResult r = simulator.computeFromGross(new BigDecimal("3262.178"), tunisia(), rates(), List.of(),
                 List.of(tr()), "CDI", 22, false, 0, TaxOptions.DEFAULT);
-        BigDecimal contract = salaryOnly.netInHand().setScale(0, RoundingMode.CEILING);
+        BigDecimal contract = salaryOnly.netInHand().subtract(new BigDecimal("0.01")).setScale(0, RoundingMode.CEILING);
         assertThat(r.netInHand()).isLessThanOrEqualTo(contract).isGreaterThan(contract.subtract(BigDecimal.ONE));
         assertThat(r.rubriquesDebit()).isEqualByComparingTo("198");
     }

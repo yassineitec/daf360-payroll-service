@@ -389,7 +389,7 @@ public class PayrollSimulatorService {
             List<PayrollRubrique> salaryOnly = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
             contractNet = topDown(gross, ps, rates, benefits, salaryOnly, contractType, joursTravailes, isMarried,
                     children, new TaxPeriod(BigDecimal.ZERO, TWELVE), o.exactGrossUp(), o, null, 0, true)
-                    .netInHand().setScale(0, RoundingMode.CEILING);
+                    .netInHand().subtract(MILLIME_SLACK).setScale(0, RoundingMode.CEILING);
         }
         return topDown(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
                 isMarried, children, months, o.exactGrossUp(), o, contractNet, 0, true);
@@ -662,7 +662,7 @@ public class PayrollSimulatorService {
         // Sage rule: the contractual net N — given (net → gross) or, from a gross, the salary-only cash
         // net rounded up to the dinar (Sage found the salary gross just under N).
         BigDecimal targetNet = !balance || netGaranti.isEmpty() ? null
-                : contractNet != null ? contractNet : netInHand.setScale(0, RoundingMode.CEILING);
+                : contractNet != null ? contractNet : netInHand.subtract(MILLIME_SLACK).setScale(0, RoundingMode.CEILING);
         BigDecimal runningCash = netInHand;
         if (!netGaranti.isEmpty()) {
             BigDecimal runningTaxable = taxableBase;
@@ -935,6 +935,12 @@ public class PayrollSimulatorService {
         BigDecimal ee = annualEe.subtract(period.priorCss()).divide(period.months(), SCALE, RoundingMode.HALF_UP);
         return new Base2Charges(ee, monthly.employer());
     }
+
+    /**
+     * Sage leaves the salary-only net a few millimes above the contract net at times (e.g. 2000.004 for 2000):
+     * the contract net is the salary-only net rounded up after this slack, not 2001.
+     */
+    private static final BigDecimal MILLIME_SLACK = new BigDecimal("0.01");
 
     private static Base2Charges base2Charges(BigDecimal base2Monthly, List<SocialChargeRate> base2Rates) {
         BigDecimal ee = BigDecimal.ZERO, er = BigDecimal.ZERO;
