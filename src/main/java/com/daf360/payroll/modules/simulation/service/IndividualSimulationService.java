@@ -207,8 +207,10 @@ public class IndividualSimulationService {
                                         SimulationMode mode, String contractType, boolean currencyConverted,
                                         java.math.BigDecimal rawInputNet, java.math.BigDecimal rawInputGross,
                                         String grade, String discipline) {
-        // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET
-        java.math.BigDecimal netInHand = result.netInHand();
+        // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET.
+        // In dinars it is the payslip's « net à payer »: brought to the dinar by the ARRONDI line.
+        PayslipRounding.Rounded rounded = PayslipRounding.of(result.netInHand(), fx.currency());
+        java.math.BigDecimal netInHand = rounded != null ? rounded.netToPay() : result.netInHand();
 
         // S4 = gross + exempt (non-taxable) benefits
         java.math.BigDecimal exemptBenefitsTotal = benefits.stream()
@@ -253,7 +255,7 @@ public class IndividualSimulationService {
         entity.setEmployeeCharges(result.employeeCharges());
         entity.setEmployerCharges(result.employerCharges());
         entity.setBenefitsApplied(serializeBenefits(benefits));
-        entity.setRubriquesApplied(serializeRubriques(result));
+        entity.setRubriquesApplied(serializeRubriques(result, rounded));
         entity.setIterationsUsed(result.iterationsUsed());
         entity.setConvergenceOk(result.convergenceOk());
         entity.setCandidateLabel(req.candidateLabel());
@@ -285,9 +287,12 @@ public class IndividualSimulationService {
         }
     }
 
-    private String serializeRubriques(com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult result) {
+    private String serializeRubriques(com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult result,
+                                      PayslipRounding.Rounded rounded) {
         try {
-            return objectMapper.writeValueAsString(SimulationRubriqueLines.of(result));
+            List<Map<String, Object>> lines = new java.util.ArrayList<>(SimulationRubriqueLines.of(result));
+            if (rounded != null) lines.add(rounded.line());
+            return objectMapper.writeValueAsString(lines);
         } catch (Exception e) {
             return "[]";
         }
