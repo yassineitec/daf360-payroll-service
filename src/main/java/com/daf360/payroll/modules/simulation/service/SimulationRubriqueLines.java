@@ -67,6 +67,9 @@ final class SimulationRubriqueLines {
         m.put("nature",    r.getNature());
         m.put("calcMode",  r.getCalcMode());
         m.put("direction", r.getDirection());
+        // part of the payslip BRUT on top of the gross typed in (PR PRES, PR TRANS…): lets a screen get back
+        // to the gross typed in (gross − these lines − the meal voucher)
+        m.put("subjectToSocialCharges", Boolean.TRUE.equals(r.getIsSubjectToSocialCharges()));
         return m;
     }
 }

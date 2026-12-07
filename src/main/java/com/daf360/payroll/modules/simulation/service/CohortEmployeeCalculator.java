@@ -157,7 +157,8 @@ public class CohortEmployeeCalculator {
         // Change applied to the chosen base, then the engine in the matching direction (B1)
         PayrollResult projected;
         if (change.base() == SalaryBase.GROSS) {
-            BigDecimal newGross = change.apply(current.gross());
+            // the change applies to the base gross (the engine adds the fixed primes and meal voucher again)
+            BigDecimal newGross = change.apply(current.baseGross());
             if (newGross.signum() <= 0) throw new NonPositiveSalaryException();
             projected = fromGross(ctx, newGross, benefits, contract, married, children);
         } else {

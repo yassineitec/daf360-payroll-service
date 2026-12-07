@@ -458,18 +458,21 @@ public class PayrollSimulatorService {
             // the salary gross comes from the contract: Sage finds it on the plain « × 12 » year, even when the
             // month's cumuls (regularisation) are given — they only shape this month's tax on the voucher
             TaxPeriod salaryPeriod = months.regularisation() ? new TaxPeriod(BigDecimal.ZERO, TWELVE) : months;
+            // Sage bisects the salary TOTAL (base + fixed monthly primes such as PR PRES / PR TRANS): the
+            // engine's gross is the base, the primes come on top — so evaluate at (point − fixed primes).
+            BigDecimal fixedPrimes = fixedSalaryPrimes(salaryOnly, contractType);
             BigDecimal n = targetNet;
             BigDecimal lo = n, hi = n.multiply(BigDecimal.valueOf(2)), mid = lo;
             int it = 0;
             boolean found = false;
             for (; it < 60; it++) {
                 mid = lo.add(hi).divide(BigDecimal.valueOf(2));
-                BigDecimal v = topDown(mid, ps, rates, benefits, salaryOnly, contractType, joursTravailes,
+                BigDecimal v = topDown(mid.subtract(fixedPrimes), ps, rates, benefits, salaryOnly, contractType, joursTravailes,
                         isMarried, children, salaryPeriod, exact, o, null, 0, true).netInHand();
                 if (sageStop(n, v)) { found = true; break; }
                 if (v.compareTo(n) < 0) lo = mid; else hi = mid;
             }
-            return topDown(mid, ps, rates, benefits, rubriques, contractType, joursTravailes,
+            return topDown(mid.subtract(fixedPrimes), ps, rates, benefits, rubriques, contractType, joursTravailes,
                     isMarried, children, months, exact, o, n, it + 1, found);
         }
 
@@ -574,6 +577,9 @@ public class PayrollSimulatorService {
         BigDecimal employerShareTotal = BigDecimal.ZERO;
         BigDecimal employeeShareTotal = BigDecimal.ZERO;
         BigDecimal socialChargeAdj    = BigDecimal.ZERO;
+        // A gain with no share configured (both 0 %) is paid in full by the employer (a prime, an indemnity):
+        // part of the loaded cost. With shares, the employer share below is its cost, as before.
+        BigDecimal employerPaidCredit = BigDecimal.ZERO;
 
         for (TopologicalEvaluator.EvaluatedRubrique er : eval.evaluatedRubriques()) {
             PayrollRubrique r   = er.rubrique();
@@ -592,6 +598,7 @@ public class PayrollSimulatorService {
                 BigDecimal eePct = r.getEmployeeSharePct() != null ? r.getEmployeeSharePct() : BigDecimal.ZERO;
                 employerShareTotal = employerShareTotal.add(amt.multiply(erPct).setScale(SCALE, RoundingMode.HALF_UP));
                 employeeShareTotal = employeeShareTotal.add(amt.multiply(eePct).setScale(SCALE, RoundingMode.HALF_UP));
+                if (erPct.signum() == 0 && eePct.signum() == 0) employerPaidCredit = employerPaidCredit.add(amt);
             } else {
                 totalDebit = totalDebit.add(amt);
             }
@@ -643,6 +650,7 @@ public class PayrollSimulatorService {
 
         // Strata 5 — Coût chargé
         BigDecimal loadedCost = gross
+                .add(employerPaidCredit)
                 .add(employerCharges)
                 .add(employerShareTotal)
                 .setScale(SCALE, RoundingMode.HALF_UP);
@@ -768,8 +776,11 @@ public class PayrollSimulatorService {
                     ytdEe, ytdEr, settled, cnssBase);
         }
 
+        // Reported gross = the payslip BRUT: the gross given + the gains subject to social charges (PR PRES,
+        // PR TRANS, primes…) + the meal-voucher gross added above.
+        BigDecimal reportedGross = gross.add(socialChargeAdj).setScale(SCALE, RoundingMode.HALF_UP);
         return new PayrollResult(
-                netInHand, netTaxable, taxableBase, gross, loadedCost,
+                netInHand, netTaxable, taxableBase, reportedGross, loadedCost,
                 irpp, reportedEmployeeCharges, employerCharges,
                 taxableCredit.add(nonTaxableCredit), totalDebit, employerShareTotal,
                 iterations, convergenceOk,
@@ -777,6 +788,17 @@ public class PayrollSimulatorService {
     }
 
     private record Charges(BigDecimal employee, BigDecimal employer) {}
+
+    /** Fixed monthly gains subject to social charges (e.g. PR PRES, PR TRANS): part of Sage's salary total. */
+    static BigDecimal fixedSalaryPrimes(List<PayrollRubrique> rubriques, String contractType) {
+        return rubriques.stream()
+                .filter(r -> "FIXE_MENSUEL".equals(r.getCalcMode()) && "CREDIT".equals(r.getDirection()))
+                .filter(r -> Boolean.TRUE.equals(r.getIsSubjectToSocialCharges()))
+                .filter(r -> !Boolean.FALSE.equals(r.getIsActive()))
+                .filter(r -> appliesTo(r, contractType))
+                .map(r -> r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
 
     /** Sage bisection stop: the cash net is just under the contractual net, by less than one dinar. */
     private static boolean sageStop(BigDecimal target, BigDecimal value) {
@@ -1013,6 +1035,23 @@ public class PayrollSimulatorService {
             /** CNSS on the meal voucher excess (null: mode NONE or no voucher). */
             TrCnssExcess trCnssExcess
     ) {
+        /**
+         * The gross the engine was given (the « salaire brut » to type in): {@link #gross} — the payslip
+         * BRUT — less the gains subject to social charges (PR PRES, PR TRANS, primes) and the meal-voucher
+         * gross the engine added. Feed THIS back as an input gross, never {@link #gross}, or those items
+         * are counted twice.
+         */
+        public BigDecimal baseGross() {
+            BigDecimal added = BigDecimal.ZERO;
+            for (TopologicalEvaluator.EvaluatedRubrique er : evaluatedRubriques) {
+                PayrollRubrique r = er.rubrique();
+                if ("CREDIT".equals(r.getDirection()) && Boolean.TRUE.equals(r.getIsSubjectToSocialCharges()))
+                    added = added.add(er.amount());
+            }
+            for (NetGarantiLine l : netGarantiLines) added = added.add(l.gross());
+            return gross.subtract(added).setScale(SCALE, RoundingMode.HALF_UP);
+        }
+
         /** Result without any « net garanti » item. */
         public PayrollResult(BigDecimal netInHand, BigDecimal netTaxable, BigDecimal taxableBase,
                              BigDecimal gross, BigDecimal loadedCost, BigDecimal irppAmount,
