@@ -339,7 +339,8 @@ class PayrollSimulatorServiceNetGarantiTest {
     @Test
     @DisplayName("Net → brut avec 20 jours de TR : retrouve le net demandé")
     void netToGross_twentyVoucherDays() {
-        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null, null, 20);
+        PayrollSimulatorService.TaxOptions days20 = new PayrollSimulatorService.TaxOptions(null, null, null,
+                PayrollSimulatorService.GrossUpMethod.EXACT, 20);
         PayrollSimulatorService.PayrollResult r = simulator.computeFromNet(new BigDecimal("3644.48"),
                 ps, tunisiaRates(), List.of(), List.of(ticketResto("198")), "CDI", 22, false, 0, days20);
         assertThat(r.convergenceOk()).isTrue();

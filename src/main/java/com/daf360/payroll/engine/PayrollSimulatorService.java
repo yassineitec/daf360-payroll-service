@@ -94,6 +94,12 @@ public class PayrollSimulatorService {
      * </ul>
      */
     public enum GrossUpMethod {
+        /**
+         * Default — the Sage rule read from the 2026 payroll journal: the meal voucher gross is the amount that
+         * brings the cash net to pay to the contractual net N (just under it, then rounded up to the dinar).
+         * Found like Sage, by bisection on [0, N], stopping when 0 ≤ N − cash net &lt; 1.
+         */
+        NET_CONTRACTUEL,
         ONE_PASS, EXACT,
         /** @deprecated same as {@link #ONE_PASS}. */
         @Deprecated SAGE;
@@ -103,6 +109,7 @@ public class PayrollSimulatorService {
             if (value == null || value.isBlank()) return null;
             String v = value.trim().toUpperCase(java.util.Locale.ROOT);
             if (v.equals("EXACT")) return EXACT;
+            if (v.equals("NET_CONTRACTUEL")) return NET_CONTRACTUEL;
             if (v.equals("ONE_PASS") || v.equals("SAGE")) return ONE_PASS;
             return null;
         }
@@ -270,6 +277,11 @@ public class PayrollSimulatorService {
         boolean exactGrossUp() {
             return grossUp == GrossUpMethod.EXACT;
         }
+
+        /** Sage rule (default): the voucher gross balances the cash net to the contractual net. */
+        boolean balanceToContractNet() {
+            return grossUp == null || grossUp == GrossUpMethod.NET_CONTRACTUEL;
+        }
     }
 
     /**
@@ -368,8 +380,19 @@ public class PayrollSimulatorService {
                                           Integer children,
                                           TaxOptions options) {
         TaxOptions o = options != null ? options : TaxOptions.DEFAULT;
+        TaxPeriod months = o.period();
+        BigDecimal contractNet = null;
+        // Sage rule with the month's cumuls: the contract net is the salary-only cash net on the plain « × 12 »
+        // year (how Sage set the salary gross), rounded up — not the regularised month's.
+        boolean hasVoucher = rubriques.stream().anyMatch(r -> isNetGaranti(r) && appliesTo(r, contractType));
+        if (o.balanceToContractNet() && hasVoucher && months.regularisation()) {
+            List<PayrollRubrique> salaryOnly = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
+            contractNet = topDown(gross, ps, rates, benefits, salaryOnly, contractType, joursTravailes, isMarried,
+                    children, new TaxPeriod(BigDecimal.ZERO, TWELVE), o.exactGrossUp(), o, null, 0, true)
+                    .netInHand().setScale(0, RoundingMode.CEILING);
+        }
         return topDown(gross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, o.period(), o.exactGrossUp(), o, 0, true);
+                isMarried, children, months, o.exactGrossUp(), o, contractNet, 0, true);
     }
 
     public PayrollResult computeFromNet(BigDecimal targetNet,
@@ -426,6 +449,30 @@ public class PayrollSimulatorService {
         TaxPeriod months = o.period();
         boolean exact = o.exactGrossUp();
 
+        // Sage rule (default) with a meal voucher: the salary gross is found like Sage — bisection on
+        // [N, 2N] of the salary-only cash net (no voucher), stopping just under N — then the voucher
+        // gross balances the cash net to N.
+        boolean hasVoucher = rubriques.stream().anyMatch(r -> isNetGaranti(r) && appliesTo(r, contractType));
+        if (o.balanceToContractNet() && hasVoucher) {
+            List<PayrollRubrique> salaryOnly = rubriques.stream().filter(r -> !isNetGaranti(r)).toList();
+            // the salary gross comes from the contract: Sage finds it on the plain « × 12 » year, even when the
+            // month's cumuls (regularisation) are given — they only shape this month's tax on the voucher
+            TaxPeriod salaryPeriod = months.regularisation() ? new TaxPeriod(BigDecimal.ZERO, TWELVE) : months;
+            BigDecimal n = targetNet;
+            BigDecimal lo = n, hi = n.multiply(BigDecimal.valueOf(2)), mid = lo;
+            int it = 0;
+            boolean found = false;
+            for (; it < 60; it++) {
+                mid = lo.add(hi).divide(BigDecimal.valueOf(2));
+                BigDecimal v = topDown(mid, ps, rates, benefits, salaryOnly, contractType, joursTravailes,
+                        isMarried, children, salaryPeriod, exact, o, null, 0, true).netInHand();
+                if (sageStop(n, v)) { found = true; break; }
+                if (v.compareTo(n) < 0) lo = mid; else hi = mid;
+            }
+            return topDown(mid, ps, rates, benefits, rubriques, contractType, joursTravailes,
+                    isMarried, children, months, exact, o, n, it + 1, found);
+        }
+
         BigDecimal tolerance = ps.getConvergenceTolerance() != null
                 ? ps.getConvergenceTolerance()
                 : new BigDecimal("0.01");
@@ -456,18 +503,18 @@ public class PayrollSimulatorService {
         try {
             cr = convergenceEngine.solve(
                     gross -> topDown(gross, ps, rates, benefits, salaryRubriques, contractType, joursTravailes,
-                                    isMarried, children, months, exact, o, 0, true)
+                                    isMarried, children, months, exact, o, null, 0, true)
                             .netInHand().subtract(targetNet),
                     targetNet.multiply(new BigDecimal("1.5")),
                     lo, hi,
                     tolerance, maxIter);
         } catch (ConvergenceException ex) {
             return topDown(ex.getLastEstimate(), ps, rates, benefits, rubriques,
-                    contractType, joursTravailes, isMarried, children, months, exact, o, ex.getIterations(), false);
+                    contractType, joursTravailes, isMarried, children, months, exact, o, null, ex.getIterations(), false);
         }
 
         return topDown(cr.value(), ps, rates, benefits, rubriques, contractType, joursTravailes,
-                isMarried, children, months, exact, o, cr.iterations(), cr.converged());
+                isMarried, children, months, exact, o, null, cr.iterations(), cr.converged());
     }
 
     // -----------------------------------------------------------------------
@@ -486,6 +533,7 @@ public class PayrollSimulatorService {
                                    TaxPeriod months,
                                    boolean exactGrossUp,
                                    TaxOptions options,
+                                   BigDecimal contractNet,
                                    int iterations,
                                    boolean convergenceOk) {
 
@@ -610,6 +658,12 @@ public class PayrollSimulatorService {
         List<NetGarantiLine> netGarantiLines = new ArrayList<>();
         BigDecimal excessBaseTotal = BigDecimal.ZERO;
         BigDecimal excessEeTotal = BigDecimal.ZERO, excessErTotal = BigDecimal.ZERO;
+        boolean balance = options.balanceToContractNet();
+        // Sage rule: the contractual net N — given (net → gross) or, from a gross, the salary-only cash
+        // net rounded up to the dinar (Sage found the salary gross just under N).
+        BigDecimal targetNet = !balance || netGaranti.isEmpty() ? null
+                : contractNet != null ? contractNet : netInHand.setScale(0, RoundingMode.CEILING);
+        BigDecimal runningCash = netInHand;
         if (!netGaranti.isEmpty()) {
             BigDecimal runningTaxable = taxableBase;
             Irpp runningIrpp = irppCalc;
@@ -617,9 +671,11 @@ public class PayrollSimulatorService {
             BigDecimal totalWithheld = BigDecimal.ZERO;
             BigDecimal totalGross = BigDecimal.ZERO, totalCss = BigDecimal.ZERO;
             for (PayrollRubrique r : netGaranti) {
-                BigDecimal withheld = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
-                if (withheld.signum() <= 0) continue;
-                BigDecimal net = options.voucherNet(withheld);
+                BigDecimal amount = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
+                if (amount.signum() <= 0) continue;
+                BigDecimal net = options.voucherNet(amount);
+                // Sage rule: « AVANCE TR » = days × face value (the journal); other methods: the configured amount
+                BigDecimal withheld = balance ? net : amount;
                 totalWithheld = totalWithheld.add(withheld);
 
                 // CNSS on the part above the exempt amount per day: the increase of the salary-based
@@ -638,7 +694,10 @@ public class PayrollSimulatorService {
                 boolean monthly = cnssMode == TrCnssExcessMode.MONTHLY;
 
                 // H = taxable part of the gross (taxes on H only); MONTHLY adds the CNSS it bears on top.
-                BigDecimal taxablePart = exactGrossUp
+                BigDecimal taxablePart = balance
+                        ? balanceToNet(targetNet, runningCash, withheld, runningTaxable, runningIrpp, runningBase2,
+                                  ps, isMarried, children, months, base2Rates)
+                        : exactGrossUp
                         ? grossUp(net, runningTaxable, runningIrpp, runningBase2,
                                   ps, isMarried, children, months, base2Rates)
                         : grossUpOnePass(net, runningTaxable,
@@ -654,6 +713,7 @@ public class PayrollSimulatorService {
                         excessBase, excessEe, excessEr, monthly));
                 totalGross = totalGross.add(lineGross);
                 totalCss = totalCss.add(cssPart);
+                runningCash = runningCash.add(taxablePart).subtract(irppPart).subtract(cssPart).subtract(withheld);
                 excessBaseTotal = excessBaseTotal.add(excessBase);
                 excessEeTotal = excessEeTotal.add(excessEe);
                 excessErTotal = excessErTotal.add(excessEr);
@@ -715,6 +775,34 @@ public class PayrollSimulatorService {
     }
 
     private record Charges(BigDecimal employee, BigDecimal employer) {}
+
+    /** Sage bisection stop: the cash net is just under the contractual net, by less than one dinar. */
+    private static boolean sageStop(BigDecimal target, BigDecimal value) {
+        BigDecimal gap = target.subtract(value);
+        return gap.signum() >= 0 && gap.compareTo(BigDecimal.ONE) < 0;
+    }
+
+    /**
+     * Sage rule for the meal voucher: the taxable gross H (no CNSS on it) such that the cash net — the cash net
+     * before the voucher + H − the IRPP and CSS it adds − the amount withheld — lands just under the contractual
+     * net N. Bisection on [0, N] exactly as Sage does (the payslip amounts are its midpoints).
+     */
+    private BigDecimal balanceToNet(BigDecimal target, BigDecimal cashBefore, BigDecimal withheld,
+                                    BigDecimal taxable, Irpp irppBefore, Base2Charges base2Before,
+                                    ParameterSet ps, Boolean isMarried, Integer children, TaxPeriod months,
+                                    List<SocialChargeRate> base2Rates) {
+        BigDecimal lo = BigDecimal.ZERO, hi = target, mid = BigDecimal.ZERO;
+        for (int i = 0; i < 60; i++) {
+            mid = lo.add(hi).divide(BigDecimal.valueOf(2));
+            Irpp after = irppOn(taxable.add(mid), ps, isMarried, children, months);
+            BigDecimal cssDelta = base2Charges(after, base2Rates).employee().subtract(base2Before.employee());
+            BigDecimal cash = cashBefore.add(mid).subtract(after.monthly().subtract(irppBefore.monthly()))
+                    .subtract(cssDelta).subtract(withheld);
+            if (sageStop(target, cash)) break;
+            if (cash.compareTo(target) < 0) lo = mid; else hi = mid;
+        }
+        return mid.setScale(SCALE, RoundingMode.HALF_UP);
+    }
 
     /** Ordinary (salary-based) social charges on a social base — same evaluation as the salary's. */
     private Charges chargesOn(BigDecimal base, List<SocialChargeRate> ordinaryRates, String contractType,

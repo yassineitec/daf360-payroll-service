@@ -96,8 +96,9 @@ class PayrollSimulatorServiceTrRuleTest {
     private static final BigDecimal AUGUST_YTD = new BigDecimal("1458.02");
     private static final BigDecimal HALF = new BigDecimal("0.5");
 
+    /** null method = ONE_PASS: these vectors pin the one-pass / exact methods (the default is now NET_CONTRACTUEL). */
     private static TaxOptions options(Integer payMonth, BigDecimal ytd, GrossUpMethod method, TrRule rule) {
-        return new TaxOptions(null, payMonth, ytd, method, null, rule);
+        return new TaxOptions(null, payMonth, ytd, method != null ? method : GrossUpMethod.ONE_PASS, null, rule);
     }
 
     private PayrollResult gross(BigDecimal salary, boolean withTr, TaxOptions o) {
@@ -353,7 +354,7 @@ class PayrollSimulatorServiceTrRuleTest {
         assertThat(ten.netGarantiLines().get(0).net()).isEqualByComparingTo("220");
         assertThat(ten.trCnssExcess().excessBase()).isEqualByComparingTo("44");
 
-        PayrollResult days20 = gross(SALARY, true, new TaxOptions(null, 8, AUGUST_YTD, null, 20, null));
+        PayrollResult days20 = gross(SALARY, true, new TaxOptions(null, 8, AUGUST_YTD, GrossUpMethod.ONE_PASS, 20, null));
         assertThat(days20.netGarantiLines().get(0).net()).isEqualByComparingTo("180");
         assertThat(days20.trCnssExcess().excessBase()).isEqualByComparingTo("20");
 
@@ -379,8 +380,8 @@ class PayrollSimulatorServiceTrRuleTest {
     @DisplayName("Sans mois de paie ni cumul (cohorte / what-if) : projection ×12 inchangée")
     void noCumulativeInputs_isTwelveMonths() {
         PayrollResult legacy = simulator.computeFromGross(SALARY, tunisia(), rates(), List.of(), List.of(tr()), "CDI", 22);
-        PayrollResult twelve = gross(SALARY, true, options(null, null, null, null));
-        PayrollResult monthOnly = gross(SALARY, true, options(8, null, null, null));
+        PayrollResult twelve = gross(SALARY, true, new TaxOptions(null, null, null, null, null, null));
+        PayrollResult monthOnly = gross(SALARY, true, new TaxOptions(null, 8, null, null, null, null));
         assertSameSlip(legacy, twelve);
         assertSameSlip(monthOnly, twelve);
     }
@@ -476,6 +477,8 @@ class PayrollSimulatorServiceTrRuleTest {
         assertThat(GrossUpMethod.parse("ONE_PASS")).isEqualTo(GrossUpMethod.ONE_PASS);
         assertThat(GrossUpMethod.parse("SAGE")).isEqualTo(GrossUpMethod.ONE_PASS);
         assertThat(TaxOptions.DEFAULT.exactGrossUp()).isFalse();
+        assertThat(TaxOptions.DEFAULT.balanceToContractNet()).isTrue();
+        assertThat(GrossUpMethod.parse("net_contractuel")).isEqualTo(GrossUpMethod.NET_CONTRACTUEL);
         assertThat(TrCnssExcessMode.parse("monthly")).isEqualTo(TrCnssExcessMode.MONTHLY);
         assertThat(TrCnssExcessMode.parse("other")).isNull();
         assertThat(TrRule.DEFAULT.mode()).isEqualTo(TrCnssExcessMode.ACCRUED_YEAR_END);

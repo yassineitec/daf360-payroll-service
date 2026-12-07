@@ -113,6 +113,10 @@ class PayrollJournalBenchTest {
     /** One payslip row: only the amounts the bench needs. */
     record Slip(int month, BigDecimal brut, BigDecimal cnss, BigDecimal imposable, BigDecimal irpp, BigDecimal css) {}
 
+    /** Amounts needed by the meal-voucher bench (no identifier). */
+    record TrSlip(int month, BigDecimal base, BigDecimal presence, BigDecimal transport, BigDecimal tr,
+                  BigDecimal avanceTr, BigDecimal net, boolean clean) {}
+
     private static File journal() {
         String path = System.getProperty("payroll.bench.journal", System.getenv("PAYROLL_BENCH_JOURNAL"));
         return path == null || path.isBlank() ? null : new File(path);
@@ -175,6 +179,96 @@ class PayrollJournalBenchTest {
         assertThat(pct(cssOk, rows)).isGreaterThanOrEqualTo(97.0);
     }
 
+    private static PayrollRubrique fixed(String code, BigDecimal amount) {
+        PayrollRubrique r = taxableNonSocial(amount);
+        r.setCode(code);
+        r.setIsSubjectToSocialCharges(true);
+        return r;
+    }
+
+    private static PayrollRubrique voucher() {
+        PayrollRubrique r = new PayrollRubrique();
+        r.setCode("TICKETS_RESTO");
+        r.setLabelFr("Tickets restaurant");
+        r.setNature("AVANTAGE");
+        r.setCalcMode(PayrollSimulatorService.CALC_MODE_NET_GARANTI);
+        r.setAmount(new BigDecimal("198"));
+        r.setDirection("CREDIT");
+        r.setIsActive(true);
+        return r;
+    }
+
+    /**
+     * Meal voucher with the default Sage rule (no setting): months without variable pay items, full month,
+     * a voucher, a round net to pay (the contract net). Gross to net from the base salary, and net to gross from
+     * the net to pay, with the month's cumuls from the journal. Presence and transport are fixed pay items, so
+     * the bisection runs on the base salary like Sage's.
+     */
+    @Test
+    @DisplayName("Banc d'essai TR (règle Sage par défaut) : TR, IRPP, CSS, net arrondi ; net → brut : salaire de base")
+    void journalBench_mealVoucher() throws Exception {
+        File file = journal();
+        Assumptions.assumeTrue(file != null && file.isFile(),
+                "no journal given (-Dpayroll.bench.journal or PAYROLL_BENCH_JOURNAL): skipped");
+        Map<String, TreeMap<Integer, Slip>> byEmployee = read(file);
+        int rows = 0, trExact = 0, trHalf = 0, irppHalf = 0, cssHalf = 0, netEq = 0, baseExact = 0, baseHalf = 0,
+                trBackHalf = 0, allHalf = 0;
+        for (Map.Entry<String, TreeMap<Integer, Slip>> e : byEmployee.entrySet()) {
+            TreeMap<Integer, Slip> slips = e.getValue();
+            TreeMap<Integer, TrSlip> trs = TR_SLIPS.get(e.getKey());
+            Slip jan = slips.get(1);
+            if (jan == null || jan.cnss().signum() == 0 || trs == null) continue;
+            int[] family = familyFromJanuary(jan);
+            if (family == null) continue;
+            BigDecimal taxableYtd = BigDecimal.ZERO, irppYtd = BigDecimal.ZERO, cssYtd = BigDecimal.ZERO;
+            for (Slip s : slips.values()) {
+                TrSlip t = trs.get(s.month());
+                boolean eligible = t != null && t.clean() && t.tr().signum() > 0 && t.avanceTr().signum() > 0
+                        && s.cnss().signum() > 0 && s.irpp().signum() > 0
+                        && t.net().remainder(BigDecimal.TEN).signum() == 0;
+                if (eligible) {
+                    TaxOptions o = new TaxOptions(null, s.month(), taxableYtd, null,
+                            t.avanceTr().divide(new BigDecimal("9"), 0, RoundingMode.HALF_UP).intValue(),
+                            TrRule.ofMode(TrCnssExcessMode.NONE), irppYtd, cssYtd);
+                    List<PayrollRubrique> rubriques = List.of(fixed("PR_PRES", t.presence()),
+                            fixed("PR_TRANS", t.transport()), voucher());
+                    PayrollResult fwd = simulator.computeFromGross(t.base(), tunisia(), rates(), List.of(), rubriques,
+                            "CDI", 22, family[0] == 1, family[1], o);
+                    BigDecimal tr = fwd.netGarantiLines().get(0).gross();
+                    BigDecimal cnss = t.base().add(t.presence()).add(t.transport()).multiply(CNSS_RATE);
+                    BigDecimal css = fwd.employeeCharges().subtract(cnss);
+                    BigDecimal netPaid = fwd.netInHand().setScale(0, RoundingMode.CEILING);
+                    PayrollResult back = simulator.computeFromNet(t.net(), tunisia(), rates(), List.of(), rubriques,
+                            "CDI", 22, family[0] == 1, family[1], o);
+                    rows++;
+                    BigDecimal trBack = back.netGarantiLines().get(0).gross();
+                    BigDecimal baseBack = back.gross().subtract(trBack);          // result gross includes the voucher
+                    boolean a = close(tr, t.tr()), b = close(fwd.irppAmount(), s.irpp()), c = close(css, s.css()),
+                            d = netPaid.compareTo(t.net()) == 0, f = close(baseBack, t.base()),
+                            g = close(trBack, t.tr());
+                    trExact += tr.subtract(t.tr()).abs().compareTo(new BigDecimal("0.0015")) <= 0 ? 1 : 0;
+                    baseExact += baseBack.subtract(t.base()).abs().compareTo(new BigDecimal("0.0015")) <= 0 ? 1 : 0;
+                    trHalf += a ? 1 : 0;
+                    irppHalf += b ? 1 : 0;
+                    cssHalf += c ? 1 : 0;
+                    netEq += d ? 1 : 0;
+                    baseHalf += f ? 1 : 0;
+                    trBackHalf += g ? 1 : 0;
+                    if (a && b && c && d) allHalf++;
+                }
+                taxableYtd = taxableYtd.add(s.imposable());
+                irppYtd = irppYtd.add(s.irpp());
+                cssYtd = cssYtd.add(s.css());
+            }
+        }
+        System.out.printf(Locale.ROOT, "BENCH-TR|rows %d | gross->net: TR exact(millime) %d, TR<=0.5 %d (%.1f%%), IRPP<=0.5 %d (%.1f%%), CSS<=0.5 %d (%.1f%%), net paid equal %d (%.1f%%), all four %d (%.1f%%)%n",
+                rows, trExact, trHalf, pct(trHalf, rows), irppHalf, pct(irppHalf, rows), cssHalf, pct(cssHalf, rows),
+                netEq, pct(netEq, rows), allHalf, pct(allHalf, rows));
+        System.out.printf(Locale.ROOT, "BENCH-TR|net->gross: base exact(millime) %d, base<=0.5 %d (%.1f%%), TR<=0.5 %d (%.1f%%)%n",
+                baseExact, baseHalf, pct(baseHalf, rows), trBackHalf, pct(trBackHalf, rows));
+        assertThat(rows).isPositive();
+    }
+
     private PayrollResult run(Slip s, int[] family, BigDecimal taxableYtd, BigDecimal irppYtd, BigDecimal cssYtd) {
         BigDecimal salary = salaryGross(s);
         BigDecimal credit = s.brut().subtract(salary);
@@ -213,8 +307,12 @@ class PayrollJournalBenchTest {
 
     // ── reading the journal (amount columns only; the identifier column is used as a map key, never printed) ──
 
+    private static final Map<String, TreeMap<Integer, TrSlip>> TR_SLIPS = new LinkedHashMap<>();
+    private static final String[] VARIABLE = {"PRIME OBJEC", "PR AID", "PR EXC", "HS", "CP", "RAPPEL"};
+
     private static Map<String, TreeMap<Integer, Slip>> read(File file) throws Exception {
         Map<String, TreeMap<Integer, Slip>> out = new LinkedHashMap<>();
+        TR_SLIPS.clear();
         try (Workbook wb = WorkbookFactory.create(file, null, true)) {
             for (int m = 1; m <= SHEETS.length; m++) {
                 Sheet sheet = wb.getSheet(SHEETS[m - 1]);
@@ -230,6 +328,12 @@ class PayrollJournalBenchTest {
                     Slip s = new Slip(m, brut, number(row, col, "CNSS"), number(row, col, "IMPOSABLE"),
                             number(row, col, "IRPP"), number(row, col, "CSS"));
                     out.computeIfAbsent(key, k -> new TreeMap<>()).put(m, s);
+                    boolean clean = number(row, col, "NOMBRE").compareTo(BigDecimal.ONE) == 0;
+                    for (String v : VARIABLE) clean &= number(row, col, v).signum() == 0;
+                    BigDecimal net = col.containsKey("SALAIRE NET") ? number(row, col, "SALAIRE NET") : number(row, col, "NET");
+                    TR_SLIPS.computeIfAbsent(key, k -> new TreeMap<>()).put(m, new TrSlip(m, number(row, col, "BASE"),
+                            number(row, col, "PR PRES"), number(row, col, "PR TRANS"), number(row, col, "TICK RESTAU"),
+                            number(row, col, "AVANCE TR"), net, clean));
                 }
             }
         }
