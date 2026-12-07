@@ -675,6 +675,8 @@ public class PayrollSimulatorService {
                 if (amount.signum() <= 0) continue;
                 BigDecimal net = options.voucherNet(amount);
                 // Sage rule: « AVANCE TR » = days × face value (the journal); other methods: the configured amount
+                // Sage rule: no voucher day this month → no voucher line at all (no residual bisection amount)
+                if (balance && net.signum() <= 0) continue;
                 BigDecimal withheld = balance ? net : amount;
                 totalWithheld = totalWithheld.add(withheld);
 

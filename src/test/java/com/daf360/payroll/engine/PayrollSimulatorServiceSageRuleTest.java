@@ -132,4 +132,17 @@ class PayrollSimulatorServiceSageRuleTest {
                 List.of(tr()), "CDI", 22, false, 0, new TaxOptions(null, null, null, null, 20));
         assertThat(r.rubriquesDebit()).isEqualByComparingTo("180");
     }
+
+    @Test
+    @DisplayName("0 jour de TR (mois sans ticket) : aucune ligne TR, rien retenu — le net est celui du salaire seul")
+    void zeroVoucherDays_noVoucherLine() {
+        PayrollResult r = simulator.computeFromGross(new BigDecimal("3901.400"), tunisia(), rates(), List.of(),
+                List.of(tr()), "CDI", 22, false, 0, new TaxOptions(null, null, null, null, 0));
+        PayrollResult salaryOnly = simulator.computeFromGross(new BigDecimal("3901.400"), tunisia(), rates(), List.of(),
+                List.of(), "CDI", 22, false, 0, TaxOptions.DEFAULT);
+        assertThat(r.netGarantiLines()).isEmpty();
+        assertThat(r.rubriquesDebit()).isZero();
+        assertThat(r.netInHand()).isEqualByComparingTo(salaryOnly.netInHand());
+        assertThat(r.irppAmount()).isEqualByComparingTo(salaryOnly.irppAmount());
+    }
 }
