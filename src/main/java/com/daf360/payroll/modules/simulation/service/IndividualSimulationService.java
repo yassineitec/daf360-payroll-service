@@ -2,7 +2,6 @@ package com.daf360.payroll.modules.simulation.service;
 
 import com.daf360.payroll.engine.FxSnapshotService;
 import com.daf360.payroll.engine.PayrollSimulatorService;
-import com.daf360.payroll.engine.TopologicalEvaluator;
 import com.daf360.payroll.modules.parameterset.entity.BenefitCatalogue;
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.PayrollRubrique;
@@ -161,6 +160,20 @@ public class IndividualSimulationService {
         // ── Mode branch ──────────────────────────────────────────────────────────
         SimulationMode mode = req.mode() != null ? req.mode() : SimulationMode.NET_TO_BRUT;
 
+        // Tax period: year-to-date taxable is in the input currency, like the net/gross entered.
+        java.math.BigDecimal priorYtd = req.priorTaxableYtd() == null ? null
+                : fxEntryService.convert(req.priorTaxableYtd(), req.inputCurrency(), fx.currency(), req.paysId());
+        // Meal voucher amounts (face value, accrued TR CNSS) are in the input currency too.
+        PayrollSimulatorService.TrRule trRule = new PayrollSimulatorService.TrRule(
+                toWorking(req.trFaceValuePerDay(), req, fx), toWorking(req.cnssExemptPerDay(), req, fx),
+                PayrollSimulatorService.TrCnssExcessMode.parse(req.cnssOnTrExcessMode()),
+                req.settleTrCnssInDecember(),
+                toWorking(req.priorTrCnssAccruedEmployee(), req, fx), toWorking(req.priorTrCnssAccruedEmployer(), req, fx));
+        PayrollSimulatorService.TaxOptions taxOptions = new PayrollSimulatorService.TaxOptions(
+                req.taxMonths(), req.payMonth(), priorYtd,
+                PayrollSimulatorService.GrossUpMethod.parse(req.voucherGrossUp()), req.voucherDays(), trRule,
+                toWorking(req.priorIrppYtd(), req, fx), toWorking(req.priorCssYtd(), req, fx));
+
         PayrollSimulatorService.PayrollResult result;
         if (mode == SimulationMode.BRUT_TO_NET) {
             if (convertedInputGross == null || convertedInputGross.compareTo(java.math.BigDecimal.ZERO) <= 0)
@@ -168,18 +181,24 @@ public class IndividualSimulationService {
                         "Le champ inputGross est requis et doit être positif en mode BRUT_TO_NET.");
             result = simulatorService.computeFromGross(
                     convertedInputGross, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children);
+                    isMarried, children, taxOptions);
         } else {
             if (convertedInputNet == null || convertedInputNet.compareTo(java.math.BigDecimal.ZERO) <= 0)
                 throw new IllegalArgumentException(
                         "Le champ inputNet est requis et doit être positif en mode NET_TO_BRUT.");
             result = simulatorService.computeFromNet(
                     convertedInputNet, ps, rates, benefits, rubriques, contractType, joursTravailes,
-                    isMarried, children);
+                    isMarried, children, taxOptions);
         }
 
         return new Computation(result, ps, benefits, fx, contractType, mode, currencyConverted,
                 rawInputNet, rawInputGross, grade, discipline, isMarried, children);
+    }
+
+    /** An amount typed in the input currency, in the working currency (null stays null). */
+    private java.math.BigDecimal toWorking(java.math.BigDecimal amount, SimulationRequest req,
+                                           FxSnapshotService.FxSnapshot fx) {
+        return amount == null ? null : fxEntryService.convert(amount, req.inputCurrency(), fx.currency(), req.paysId());
     }
 
     private SimulationResultDto persist(SimulationRequest req, Long simulatedBy,
@@ -188,8 +207,12 @@ public class IndividualSimulationService {
                                         SimulationMode mode, String contractType, boolean currencyConverted,
                                         java.math.BigDecimal rawInputNet, java.math.BigDecimal rawInputGross,
                                         String grade, String discipline) {
-        // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET
-        java.math.BigDecimal netInHand = result.netInHand();
+        // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET.
+        // In dinars it is the payslip's « net à payer »: brought to the dinar by the ARRONDI line.
+        // Net → gross typed in the working currency: that target is the contract net the payslip pays.
+        java.math.BigDecimal contractNet = mode == SimulationMode.NET_TO_BRUT && !currencyConverted ? rawInputNet : null;
+        PayslipRounding.Rounded rounded = PayslipRounding.of(result.netInHand(), fx.currency(), contractNet);
+        java.math.BigDecimal netInHand = rounded != null ? rounded.netToPay() : result.netInHand();
 
         // S4 = gross + exempt (non-taxable) benefits
         java.math.BigDecimal exemptBenefitsTotal = benefits.stream()
@@ -234,7 +257,7 @@ public class IndividualSimulationService {
         entity.setEmployeeCharges(result.employeeCharges());
         entity.setEmployerCharges(result.employerCharges());
         entity.setBenefitsApplied(serializeBenefits(benefits));
-        entity.setRubriquesApplied(serializeRubriques(result.evaluatedRubriques()));
+        entity.setRubriquesApplied(serializeRubriques(result, rounded));
         entity.setIterationsUsed(result.iterationsUsed());
         entity.setConvergenceOk(result.convergenceOk());
         entity.setCandidateLabel(req.candidateLabel());
@@ -266,22 +289,12 @@ public class IndividualSimulationService {
         }
     }
 
-    private String serializeRubriques(List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques) {
+    private String serializeRubriques(com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult result,
+                                      PayslipRounding.Rounded rounded) {
         try {
-            return objectMapper.writeValueAsString(evaluatedRubriques.stream()
-                    .map(er -> {
-                        PayrollRubrique r = er.rubrique();
-                        java.util.HashMap<String, Object> m = new java.util.HashMap<>();
-                        m.put("code",      r.getCode());
-                        m.put("labelFr",   r.getLabelFr());
-                        m.put("labelEn",   r.getLabelEn());
-                        m.put("nature",    r.getNature());
-                        m.put("calcMode",  r.getCalcMode());
-                        m.put("direction", r.getDirection());
-                        m.put("amount",    er.amount());
-                        return m;
-                    })
-                    .toList());
+            List<Map<String, Object>> lines = new java.util.ArrayList<>(SimulationRubriqueLines.of(result));
+            if (rounded != null) lines.add(rounded.line());
+            return objectMapper.writeValueAsString(lines);
         } catch (Exception e) {
             return "[]";
         }

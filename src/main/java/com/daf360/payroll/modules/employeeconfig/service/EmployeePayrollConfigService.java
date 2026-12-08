@@ -184,9 +184,10 @@ public class EmployeePayrollConfigService {
                 in.toWorking(netSalary, inputCurrency), in.ps(), in.rates(), in.benefits(), in.rubriques(),
                 in.cfg().contractType(), 22, in.cfg().isMarried(), in.cfg().childrenCount());
 
+        // The gross to type in (base): without the fixed primes and meal voucher the engine adds itself.
         BigDecimal gross = in.isConverted(inputCurrency)
-                ? fxEntryService.convert(result.gross(), in.cfg().workingCurrency(), inputCurrency)
-                : result.gross();
+                ? fxEntryService.convert(result.baseGross(), in.cfg().workingCurrency(), inputCurrency)
+                : result.baseGross();
         return new CalculateGrossResponse(
                 gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk());
     }
