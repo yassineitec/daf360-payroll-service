@@ -104,6 +104,8 @@ public class ParameterSetService {
         if (req.familyDeductionMarriedAmount() != null) ps.setFamilyDeductionMarriedAmount(req.familyDeductionMarriedAmount());
         if (req.familyDeductionPerChildAmount() != null) ps.setFamilyDeductionPerChildAmount(req.familyDeductionPerChildAmount());
         if (req.familyDeductionMaxChildren() != null) ps.setFamilyDeductionMaxChildren(req.familyDeductionMaxChildren());
+        ps.setIrppBaseRoundingStep(req.irppBaseRoundingStep());
+        ps.setIrppBaseRoundingMode(req.irppBaseRoundingMode());
 
         ps = paramSetRepo.save(ps);
 
@@ -145,6 +147,10 @@ public class ParameterSetService {
             throw new IllegalArgumentException("Déductions familiales : montants positifs ou nuls");
         if (req.familyDeductionMaxChildren() != null && req.familyDeductionMaxChildren() < 0)
             throw new IllegalArgumentException("Nombre d'enfants maximum : positif ou nul");
+        if (req.irppBaseRoundingStep() != null && req.irppBaseRoundingStep().signum() <= 0)
+            throw new IllegalArgumentException("Arrondi de la base imposable : pas strictement positif");
+        if (req.irppBaseRoundingMode() != null && !java.util.Set.of("CEILING", "FLOOR").contains(req.irppBaseRoundingMode()))
+            throw new IllegalArgumentException("Arrondi de la base imposable : CEILING ou FLOOR");
 
         Map<String, String> fieldsBefore = fieldsSnapshot(ps);
         List<Map<String, String>> bracketsBefore = brackets(ps.getIrppBrackets());
@@ -158,6 +164,8 @@ public class ParameterSetService {
         ps.setFamilyDeductionMarriedAmount(req.familyDeductionMarriedAmount() != null ? req.familyDeductionMarriedAmount() : BigDecimal.ZERO);
         ps.setFamilyDeductionPerChildAmount(req.familyDeductionPerChildAmount() != null ? req.familyDeductionPerChildAmount() : BigDecimal.ZERO);
         ps.setFamilyDeductionMaxChildren(req.familyDeductionMaxChildren() != null ? req.familyDeductionMaxChildren() : 0);
+        if (req.irppBaseRoundingStep() != null) ps.setIrppBaseRoundingStep(req.irppBaseRoundingStep());
+        if (req.irppBaseRoundingMode() != null) ps.setIrppBaseRoundingMode(req.irppBaseRoundingMode());
 
         ParameterSet saved = paramSetRepo.save(ps);
         List<Change> changes = new java.util.ArrayList<>(ConfigHistoryRecorder.diff(fieldsBefore, fieldsSnapshot(saved)));
@@ -390,6 +398,8 @@ public class ParameterSetService {
         m.put("familyDeductionMarriedAmount",  ConfigHistoryRecorder.num(ps.getFamilyDeductionMarriedAmount()));
         m.put("familyDeductionPerChildAmount", ConfigHistoryRecorder.num(ps.getFamilyDeductionPerChildAmount()));
         m.put("familyDeductionMaxChildren",    ConfigHistoryRecorder.str(ps.getFamilyDeductionMaxChildren()));
+        m.put("irppBaseRoundingStep",          ConfigHistoryRecorder.num(ps.getIrppBaseRoundingStep()));
+        m.put("irppBaseRoundingMode",          ConfigHistoryRecorder.str(ps.getIrppBaseRoundingMode()));
         return m;
     }
 
@@ -604,6 +614,7 @@ public class ParameterSetService {
                 ps.getAbattementRatePct(), ps.getAbattementAnnualCap(),
                 ps.getFamilyDeductionMarriedAmount(), ps.getFamilyDeductionPerChildAmount(),
                 ps.getFamilyDeductionMaxChildren(),
+                ps.getIrppBaseRoundingStep(), ps.getIrppBaseRoundingMode(),
                 ps.getApprovedByHr(), ps.getApprovedByFinance(),
                 ps.getApprovedAt(), ps.getActivatedAt(), ps.getChangeRationale(),
                 ps.getPreviousVersionId(), ps.getCreatedAt(),

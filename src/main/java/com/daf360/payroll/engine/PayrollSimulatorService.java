@@ -516,8 +516,45 @@ public class PayrollSimulatorService {
                     contractType, joursTravailes, isMarried, children, months, exact, o, null, ex.getIterations(), false);
         }
 
-        return topDown(cr.value(), ps, rates, benefits, rubriques, contractType, joursTravailes,
+        BigDecimal solved = cr.value();
+        if (cr.converged() && coarseIrppRounding(ps)) {
+            // A coarse base rounding (Egypt: 10 EGP) makes net(gross) a saw-tooth: several grosses
+            // pay the same net to the cent. Payroll (ARX Egypt payslip) takes the smallest — the
+            // « gross up » is the deductions of the smallest gross that pays the net. Fixed-point
+            // iteration from below converges to it: g ← g + (net − net(g)).
+            BigDecimal least = leastGrossFor(targetNet, solved, tolerance,
+                    g -> topDown(g, ps, rates, benefits, salaryRubriques, contractType, joursTravailes,
+                            isMarried, children, months, exact, o, null, 0, true).netInHand());
+            if (least != null) solved = least;
+        }
+        return topDown(solved, ps, rates, benefits, rubriques, contractType, joursTravailes,
                 isMarried, children, months, exact, o, null, cr.iterations(), cr.converged());
+    }
+
+    private static boolean coarseIrppRounding(ParameterSet ps) {
+        return ps.getIrppBaseRoundingStep() != null && ps.getIrppBaseRoundingStep().compareTo(BigDecimal.ONE) > 0;
+    }
+
+    /**
+     * Smallest gross paying {@code targetNet} (± tolerance), by fixed-point iteration from 0: while the
+     * deductions do not decrease with the gross, the iterates rise monotonically to the least root. Null
+     * when that does not apply (net(0) already above the target) or the result is not better than
+     * {@code solved}.
+     */
+    private static BigDecimal leastGrossFor(BigDecimal targetNet, BigDecimal solved, BigDecimal tolerance,
+                                            java.util.function.Function<BigDecimal, BigDecimal> netOf) {
+        BigDecimal g = BigDecimal.ZERO;
+        BigDecimal net = netOf.apply(g);
+        if (net.compareTo(targetNet) > 0) return null;
+        BigDecimal stop = new BigDecimal("0.0001");
+        for (int i = 0; i < 200; i++) {
+            BigDecimal next = g.add(targetNet.subtract(net)).setScale(SCALE, RoundingMode.HALF_UP);
+            boolean settled = next.subtract(g).abs().compareTo(stop) < 0;
+            g = next;
+            net = netOf.apply(g);
+            if (settled) break;
+        }
+        return net.subtract(targetNet).abs().compareTo(tolerance) <= 0 && g.compareTo(solved) <= 0 ? g : null;
     }
 
     // -----------------------------------------------------------------------
@@ -876,7 +913,7 @@ public class PayrollSimulatorService {
 
         BigDecimal base2 = annualBase.subtract(abattement).subtract(familyDeduction);
         if (base2.signum() < 0) base2 = BigDecimal.ZERO;
-        BigDecimal base2Rounded = base2.setScale(0, RoundingMode.CEILING);
+        BigDecimal base2Rounded = roundIrppBase(base2, ps);
 
         BigDecimal annualIrpp = irppCalculator.compute(ps.getIrppBrackets(), base2Rounded);
         if (annualBase.signum() <= 0) return new Irpp(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, period);
@@ -885,6 +922,19 @@ public class PayrollSimulatorService {
                 ? annualIrpp.subtract(period.priorIrpp()).divide(period.months(), SCALE, RoundingMode.HALF_UP)
                 : annualIrpp.multiply(taxableBase).divide(annualBase, SCALE, RoundingMode.HALF_UP);
         return new Irpp(monthly, base2Monthly, base2Rounded, period);
+    }
+
+    /**
+     * Annual IRPP base rounded as the parameter set says: to a multiple of {@code irppBaseRoundingStep}
+     * (null or ≤ 0 = 1), up (CEILING, the default — Tunisia: next dinar) or down (FLOOR — Egypt: the
+     * taxable income is rounded to the 10 EGP below, read from a real ARX payslip).
+     */
+    static BigDecimal roundIrppBase(BigDecimal base2, ParameterSet ps) {
+        BigDecimal step = ps.getIrppBaseRoundingStep();
+        if (step == null || step.signum() <= 0) step = BigDecimal.ONE;
+        RoundingMode mode = "FLOOR".equalsIgnoreCase(ps.getIrppBaseRoundingMode())
+                ? RoundingMode.FLOOR : RoundingMode.CEILING;
+        return base2.divide(step, 0, mode).multiply(step).setScale(0, RoundingMode.HALF_UP);
     }
 
     private record Base2Charges(BigDecimal employee, BigDecimal employer) {}

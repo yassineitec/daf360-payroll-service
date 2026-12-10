@@ -19,6 +19,8 @@ public record ParameterSetDto(
         BigDecimal familyDeductionMarriedAmount,
         BigDecimal familyDeductionPerChildAmount,
         Integer familyDeductionMaxChildren,
+        BigDecimal irppBaseRoundingStep,
+        String irppBaseRoundingMode,
         Long approvedByHr,
         Long approvedByFinance,
         OffsetDateTime approvedAt,

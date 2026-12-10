@@ -19,5 +19,9 @@ public record UpdateParameterSetFieldsRequest(
         BigDecimal abattementAnnualCap,
         BigDecimal familyDeductionMarriedAmount,
         BigDecimal familyDeductionPerChildAmount,
-        Integer familyDeductionMaxChildren
+        Integer familyDeductionMaxChildren,
+        /** Annual IRPP base rounding step (null = keep the current value). */
+        BigDecimal irppBaseRoundingStep,
+        /** CEILING or FLOOR (null = keep the current value). */
+        String irppBaseRoundingMode
 ) {}
