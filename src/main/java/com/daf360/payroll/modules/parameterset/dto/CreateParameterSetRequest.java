@@ -23,6 +23,10 @@ public record CreateParameterSetRequest(
         BigDecimal familyDeductionPerChildAmount,
         /** Maximum children counted toward the per-child deduction; null/0 = none counted. */
         Integer familyDeductionMaxChildren,
+        /** Annual IRPP base rounding step; null = 1. */
+        BigDecimal irppBaseRoundingStep,
+        /** CEILING (null = default) or FLOOR. */
+        String irppBaseRoundingMode,
         String changeRationale,
         List<SocialChargeRateDto> socialChargeRates,
         List<BenefitCatalogueDto> benefits,

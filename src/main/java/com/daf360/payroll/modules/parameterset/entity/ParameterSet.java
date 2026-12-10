@@ -62,6 +62,15 @@ public class ParameterSet {
     @Column(name = "family_deduction_max_children", nullable = false)
     private Integer familyDeductionMaxChildren = 0;
 
+    /** Rounding of the annual IRPP base (after abattement and family deductions): to a multiple of this
+     *  step — null = 1 (whole currency unit). Egypt: 10 (the taxable income is rounded to the 10 EGP below). */
+    @Column(name = "irpp_base_rounding_step")
+    private BigDecimal irppBaseRoundingStep;
+
+    /** Direction of that rounding: CEILING (null = default, Tunisia: up to the dinar) or FLOOR (Egypt). */
+    @Column(name = "irpp_base_rounding_mode", length = 10)
+    private String irppBaseRoundingMode;
+
     @Column(name = "approved_by_hr")
     private Long approvedByHr;
 
