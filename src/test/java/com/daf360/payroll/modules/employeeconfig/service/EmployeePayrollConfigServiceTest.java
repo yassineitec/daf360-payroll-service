@@ -14,9 +14,6 @@ import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfi
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.SocialChargeRate;
 import com.daf360.payroll.modules.parameterset.service.ParameterSetService;
-import com.daf360.payroll.modules.payroll.dto.RunPayrollRequest;
-import com.daf360.payroll.modules.payroll.dto.RunPayrollResponse;
-import com.daf360.payroll.modules.payroll.orchestrator.PayrollOrchestrator;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
 import com.daf360.payroll.modules.ref.service.FxEntryConversionService;
 import com.daf360.payroll.modules.simulation.client.HrEmployeeClient;
@@ -57,7 +54,6 @@ class EmployeePayrollConfigServiceTest {
     @Mock EmployeePayrollConfigHistoryRepository historyRepo;
     @Mock HrEmployeeClient hrEmployeeClient;
     @Mock ParameterSetService paramSetService;
-    @Mock PayrollOrchestrator orchestrator;
     @Mock PayrollSimulatorService simulatorService;
     @Mock FxSnapshotService fxService;
     @Mock FxEntryConversionService fxEntryService;
@@ -69,13 +65,40 @@ class EmployeePayrollConfigServiceTest {
     private EmployeePayrollConfigService service() {
         return new EmployeePayrollConfigService(
                 repo, historyRepo, hrEmployeeClient, new EmployeeFamilyResolver(hrEmployeeClient),
-                new ObjectMapper().findAndRegisterModules(), paramSetService, orchestrator, simulatorService, fxService, fxEntryService,
+                new ObjectMapper().findAndRegisterModules(), paramSetService, simulatorService, fxService, fxEntryService,
                 usersRefRepo);
     }
 
+    /** The simulator (gross → net) answers {@code net}. */
     private void engineNet(String net) {
-        RunPayrollResponse r = RunPayrollResponse.builder().aggregateNet(new BigDecimal(net)).build();
-        when(orchestrator.preview(any(RunPayrollRequest.class), any(BigDecimal.class))).thenReturn(r);
+        when(simulatorService.computeFromGross(
+                any(BigDecimal.class), any(ParameterSet.class), anyList(), anyList(), anyList(),
+                any(), anyInt(), any(), any()))
+                .thenReturn(simResult(net, null));
+    }
+
+    private static PayrollSimulatorService.PayrollResult simResult(String net, String gross) {
+        return new PayrollSimulatorService.PayrollResult(
+                new BigDecimal(net), null, null, gross == null ? null : new BigDecimal(gross), null, null, null, null,
+                null, null, null, 1, true, List.of());
+    }
+
+    /** Country 179 has an active parameter set (id 55) with no rates/benefits/rubriques. */
+    private ParameterSet activeRules() {
+        ParameterSet ps = new ParameterSet();
+        ps.setId(55L);
+        when(paramSetService.loadActiveEntity(179L)).thenReturn(ps);
+        when(paramSetService.loadRates(55L)).thenReturn(List.of());
+        when(paramSetService.loadBenefits(55L)).thenReturn(List.of());
+        when(paramSetService.loadRubriques(55L)).thenReturn(List.of());
+        return ps;
+    }
+
+    /** Verifies the simulator was asked for the net of {@code gross} with this contract/family. */
+    private void verifySimulatorGross(String gross, String contract, Boolean married, Integer children) {
+        verify(simulatorService).computeFromGross(
+                eq(new BigDecimal(gross)), any(ParameterSet.class), anyList(), anyList(), anyList(),
+                eq(contract), eq(22), eq(married), eq(children));
     }
 
     private void noActiveOldModelRules() {
@@ -100,7 +123,7 @@ class EmployeePayrollConfigServiceTest {
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.of(existing));
         when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
         when(fxService.resolve(179L)).thenReturn(TND);
-        noActiveOldModelRules();
+        activeRules();
         engineNet("2000");
         return existing;
     }
@@ -144,7 +167,7 @@ class EmployeePayrollConfigServiceTest {
 
     @Test
     void upsert_effectiveDate_storedOnConfigAndHistory_defaultsToToday() {
-        noActiveOldModelRules();
+        activeRules();
         engineNet("2000");
         when(fxService.resolve(179L)).thenReturn(TND);
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
@@ -173,6 +196,7 @@ class EmployeePayrollConfigServiceTest {
         meal.setMonthlyValue(new BigDecimal("198"));
         meal.setIsTaxable(false);
         when(paramSetService.loadBenefits(5L)).thenReturn(List.of(meal));
+        when(paramSetService.loadRubriques(5L)).thenReturn(List.of());
         engineNet("2000");
         when(fxService.resolve(179L)).thenReturn(TND);
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
@@ -277,24 +301,72 @@ class EmployeePayrollConfigServiceTest {
         assertTrue(dto.familyFromHr());
     }
 
-    // ── calculateNet: engine preview with the on-screen inputs ─────────────
+    // ── calculateNet: simulator engine with the on-screen inputs ───────────
 
     @Test
-    void calculateNet_usesEnginePreview_withOnScreenCountryAndContract() {
+    void calculateNet_usesSimulator_withOnScreenCountryAndContract_andRhFamily() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        when(hrEmployeeClient.findEmployeeByUserId(10L)).thenReturn(Optional.of(
+                new HrEmployeeClient.HrEmployeeDto(10L, 179L, "CDD", null, null, null, true, 2)));
         when(fxService.resolve(179L)).thenReturn(TND);
+        activeRules();
         engineNet("1579.55");
 
         CalculateNetResponse response = service().calculateNet(10L,
                 new CalculateNetRequest(new BigDecimal("2070.28"), null, 179L, "PERMANENT"));
 
         assertEquals(new BigDecimal("1579.55"), response.netInHand());
-        ArgumentCaptor<RunPayrollRequest> run = ArgumentCaptor.forClass(RunPayrollRequest.class);
-        verify(orchestrator).preview(run.capture(), eq(new BigDecimal("2070.28")));
-        assertEquals(179L, run.getValue().getPaysId());
-        assertEquals("CDI", run.getValue().getContractTypeCode());
-        assertEquals(10L, run.getValue().getEmployeeId());
-        // Country and contract came with the request: no lookup of the saved config needed.
-        verifyNoInteractions(repo);
+        // Legacy contract code normalised; on-screen contract wins over RH's; family from RH.
+        verifySimulatorGross("2070.28", "CDI", true, 2);
+    }
+
+    @Test
+    void calculateNet_formValues_selectBenefitsAndFamily() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        when(hrEmployeeClient.findEmployeeByUserId(10L)).thenReturn(Optional.empty());
+        when(fxService.resolve(179L)).thenReturn(TND);
+        activeRules();
+        BenefitCatalogue meal = new BenefitCatalogue();
+        meal.setBenefitCode("MEAL");
+        BenefitCatalogue transport = new BenefitCatalogue();
+        transport.setBenefitCode("TRANSPORT");
+        when(paramSetService.loadBenefits(55L)).thenReturn(List.of(meal, transport));
+        engineNet("1500");
+
+        service().calculateNet(10L, new BigDecimal("2000"), null,
+                new com.daf360.payroll.modules.employeeconfig.dto.CalculationFormValues(
+                        179L, "CDD", List.of("MEAL"), false, 1));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<BenefitCatalogue>> benefits = ArgumentCaptor.forClass(List.class);
+        verify(simulatorService).computeFromGross(eq(new BigDecimal("2000")), any(ParameterSet.class), anyList(),
+                benefits.capture(), anyList(), eq("CDD"), eq(22), eq(false), eq(1));
+        assertEquals(List.of("MEAL"), benefits.getValue().stream().map(BenefitCatalogue::getBenefitCode).toList());
+    }
+
+    /** Both directions of the Configuration de paie go through the SAME simulator with the SAME
+     *  parameter set — the engine of the Simulateur screen — so they agree with it and each other. */
+    @Test
+    void calculateNet_andCalculateGross_useTheSameSimulatorAndParameterSet() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        when(hrEmployeeClient.findEmployeeByUserId(10L)).thenReturn(Optional.of(
+                new HrEmployeeClient.HrEmployeeDto(10L, 179L, "CDI", null, null, null, false, 0)));
+        when(fxService.resolve(179L)).thenReturn(TND);
+        ParameterSet ps = activeRules();
+        engineNet("1580.000");
+        when(simulatorService.computeFromNet(
+                any(BigDecimal.class), any(ParameterSet.class), anyList(), anyList(), anyList(),
+                any(), anyInt(), any(), any()))
+                .thenReturn(simResult("1580.000", "2104.567"));
+
+        BigDecimal gross = service().calculateGross(10L, new BigDecimal("1580"), null).grossSalary();
+        BigDecimal net = service().calculateNet(10L, new CalculateNetRequest(gross, null)).netInHand();
+
+        assertEquals(new BigDecimal("1580.000"), net);
+        verify(simulatorService).computeFromNet(eq(new BigDecimal("1580")), eq(ps), anyList(), anyList(), anyList(),
+                eq("CDI"), eq(22), eq(false), eq(0));
+        verify(simulatorService).computeFromGross(eq(new BigDecimal("2104.57")), eq(ps), anyList(), anyList(),
+                anyList(), eq("CDI"), eq(22), eq(false), eq(0));
     }
 
     /** Jamais enregistré, pas de pays RH : les valeurs du formulaire suffisent au calcul
@@ -348,23 +420,25 @@ class EmployeePayrollConfigServiceTest {
     @Test
     void calculateNet_convertsForeignInputCurrency() {
         when(fxService.resolve(179L)).thenReturn(TND);
+        activeRules();
         when(fxEntryService.convert(new BigDecimal("1000"), "EUR", "TND")).thenReturn(new BigDecimal("3400.00"));
         engineNet("2600");
 
         service().calculateNet(10L, new CalculateNetRequest(new BigDecimal("1000"), "EUR", 179L, "CDI"));
 
-        verify(orchestrator).preview(any(RunPayrollRequest.class), eq(new BigDecimal("3400.00")));
+        verifySimulatorGross("3400.00", "CDI", false, 0);
     }
 
     @Test
     void calculateNet_nativeCurrency_isNoOp() {
         when(fxService.resolve(179L)).thenReturn(new FxSnapshotService.FxSnapshot("EUR", BigDecimal.ONE, null, null));
         when(fxEntryService.isNativeCurrency(179L, "TND")).thenReturn(true);
+        activeRules();
         engineNet("1579.55");
 
         service().calculateNet(10L, new CalculateNetRequest(new BigDecimal("2070.28"), "TND", 179L, "CDI"));
 
-        verify(orchestrator).preview(any(RunPayrollRequest.class), eq(new BigDecimal("2070.28")));
+        verifySimulatorGross("2070.28", "CDI", false, 0);
         verify(fxEntryService, never()).convert(any(BigDecimal.class), any(), any());
     }
 
@@ -375,7 +449,7 @@ class EmployeePayrollConfigServiceTest {
 
         assertThrows(IllegalArgumentException.class, () -> service().calculateNet(10L,
                 new CalculateNetRequest(new BigDecimal("5000"), null, null, null)));
-        verifyNoInteractions(orchestrator);
+        verifyNoInteractions(simulatorService);
     }
 
     // ── upsert ─────────────────────────────────────────────────────────────
@@ -385,7 +459,7 @@ class EmployeePayrollConfigServiceTest {
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
         when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
         when(fxService.resolve(179L)).thenReturn(TND);
-        noActiveOldModelRules();
+        activeRules();
         engineNet("3800.00");
 
         // Client sends a stale net (computed with other benefits/contract): ignored.
@@ -397,6 +471,7 @@ class EmployeePayrollConfigServiceTest {
         verify(historyRepo).save(history.capture());
         assertEquals(new BigDecimal("3800.00"), history.getValue().getCurrentNetSalary());
         verify(hrEmployeeClient).pushCurrentNetSalary(10L, new BigDecimal("3800.00"));
+        verifySimulatorGross("5000.000", "CDI", false, 0);
     }
 
     @Test
@@ -404,8 +479,11 @@ class EmployeePayrollConfigServiceTest {
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
         when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
         when(fxService.resolve(179L)).thenReturn(TND);
-        noActiveOldModelRules();
-        when(orchestrator.preview(any(), any())).thenThrow(new IllegalStateException("No active PayrollCountry"));
+        activeRules();
+        when(simulatorService.computeFromGross(
+                any(BigDecimal.class), any(ParameterSet.class), anyList(), anyList(), anyList(),
+                any(), anyInt(), any(), any()))
+                .thenThrow(new IllegalStateException("engine failure"));
 
         EmployeePayrollConfigDto result = service().upsert(10L, req("CDI", "5000", "3700", null), 99L);
 
@@ -413,11 +491,25 @@ class EmployeePayrollConfigServiceTest {
     }
 
     @Test
-    void upsert_convertsAndPersistsOriginalCurrency() {
+    void upsert_noActiveParameterSet_keepsClientNet() {
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
         when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
         when(fxService.resolve(179L)).thenReturn(TND);
         noActiveOldModelRules();
+        engineNet("1");
+
+        EmployeePayrollConfigDto result = service().upsert(10L, req("CDI", "5000", "3700", null), 99L);
+
+        assertEquals(new BigDecimal("3700"), result.currentNetSalary());
+        verifyNoInteractions(simulatorService);
+    }
+
+    @Test
+    void upsert_convertsAndPersistsOriginalCurrency() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(fxService.resolve(179L)).thenReturn(TND);
+        activeRules();
         when(fxEntryService.convert(new BigDecimal("1000"), "EUR", "TND")).thenReturn(new BigDecimal("3400.00"));
         engineNet("2600");
 
@@ -426,7 +518,8 @@ class EmployeePayrollConfigServiceTest {
         assertEquals(new BigDecimal("3400.00"), result.currentGrossSalary());
         assertEquals("EUR", result.inputCurrency());
         assertEquals(new BigDecimal("1000"), result.inputAmountOriginal());
-        verify(orchestrator).preview(any(RunPayrollRequest.class), eq(new BigDecimal("3400.00")));
+        assertEquals(new BigDecimal("2600"), result.currentNetSalary());
+        verifySimulatorGross("3400.00", "CDI", false, 0);
     }
 
     @Test
@@ -506,7 +599,7 @@ class EmployeePayrollConfigServiceTest {
         when(repo.findByProfileUserId(10L)).thenReturn(Optional.of(existing));
         when(repo.save(any(EmployeePayrollConfig.class))).thenAnswer(inv -> inv.getArgument(0));
         when(fxService.resolve(179L)).thenReturn(TND);
-        noActiveOldModelRules();
+        activeRules();
         engineNet("1500");
         when(hrEmployeeClient.findEmployeeByUserId(10L)).thenReturn(Optional.of(
                 new HrEmployeeClient.HrEmployeeDto(10L, 179L, "CDI", null, null, null, true, 2)));
@@ -517,6 +610,7 @@ class EmployeePayrollConfigServiceTest {
         assertEquals(2, result.childrenCount());
         assertTrue(existing.getIsMarried());
         assertEquals(2, existing.getChildrenCount());
+        verifySimulatorGross("2000", "CDI", true, 2);
     }
 
     @Test
@@ -553,6 +647,8 @@ class EmployeePayrollConfigServiceTest {
         SocialChargeRate cdd = new SocialChargeRate();
         cdd.setContractType("CDD");
         when(paramSetService.loadRates(55L)).thenReturn(List.of(cdi, cdd));
+        when(paramSetService.loadBenefits(55L)).thenReturn(List.of());
+        when(paramSetService.loadRubriques(55L)).thenReturn(List.of());
         engineNet("1500");
 
         assertEquals("CDI", service().upsert(10L, req("PERMANENT", "2000", null, null), 99L).contractType());

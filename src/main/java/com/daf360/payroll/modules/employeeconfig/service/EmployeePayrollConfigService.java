@@ -18,8 +18,6 @@ import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.PayrollRubrique;
 import com.daf360.payroll.modules.parameterset.entity.SocialChargeRate;
 import com.daf360.payroll.modules.parameterset.service.ParameterSetService;
-import com.daf360.payroll.modules.payroll.dto.RunPayrollRequest;
-import com.daf360.payroll.modules.payroll.orchestrator.PayrollOrchestrator;
 import com.daf360.payroll.modules.ref.entity.UsersRef;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
 import com.daf360.payroll.modules.ref.service.FxEntryConversionService;
@@ -32,7 +30,6 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -51,10 +48,11 @@ import java.util.TreeSet;
  *
  * <p>Rules since the 2026-11-10 Rémunération audit:
  * <ul>
- *   <li>The net is computed by the REAL payroll engine ({@link PayrollOrchestrator#preview}),
- *       not the old simulator — it is the net the payslip will show. On save it is always
- *       recomputed server-side from the saved gross, so a stored gross and net can no longer
- *       disagree.</li>
+ *   <li>The net is computed by the simulator engine ({@link PayrollSimulatorService#computeFromGross}),
+ *       the same engine and the same inputs (active parameter set, rates, selected benefits,
+ *       rubriques, family) as the Simulateur screen and as calculate-gross — so both screens
+ *       and both directions agree. On save it is always recomputed server-side from the saved
+ *       gross, so a stored gross and net can no longer disagree.</li>
  *   <li>Family situation comes from the RH profile ({@link EmployeeFamilyResolver}); the
  *       request no longer carries it.</li>
  *   <li>The saved net is mirrored into RH's {@code salaire_net_rh} (certificates,
@@ -66,8 +64,8 @@ import java.util.TreeSet;
 @Service
 public class EmployeePayrollConfigService {
 
-    /** Working days used for the preview — same default as a payroll run. */
-    private static final BigDecimal PREVIEW_WORKING_DAYS = BigDecimal.valueOf(22);
+    /** Working days used for the calculation — same default as the Simulateur screen. */
+    private static final int WORKING_DAYS = 22;
 
     private final EmployeePayrollConfigRepository repo;
     private final EmployeePayrollConfigHistoryRepository historyRepo;
@@ -75,8 +73,7 @@ public class EmployeePayrollConfigService {
     private final EmployeeFamilyResolver familyResolver;
     private final ObjectMapper objectMapper;
     private final ParameterSetService paramSetService;
-    private final PayrollOrchestrator orchestrator;
-    /** Only for the net → gross inverse (calculate-gross); the net itself is the orchestrator's. */
+    /** The engine for both directions (gross → net and net → gross): the Simulateur screen's. */
     private final PayrollSimulatorService simulatorService;
     private final FxSnapshotService fxService;
     private final FxEntryConversionService fxEntryService;
@@ -88,7 +85,6 @@ public class EmployeePayrollConfigService {
                                          EmployeeFamilyResolver familyResolver,
                                          ObjectMapper objectMapper,
                                          ParameterSetService paramSetService,
-                                         PayrollOrchestrator orchestrator,
                                          PayrollSimulatorService simulatorService,
                                          FxSnapshotService fxService,
                                          FxEntryConversionService fxEntryService,
@@ -99,7 +95,6 @@ public class EmployeePayrollConfigService {
         this.familyResolver = familyResolver;
         this.objectMapper = objectMapper;
         this.paramSetService = paramSetService;
-        this.orchestrator = orchestrator;
         this.simulatorService = simulatorService;
         this.fxService = fxService;
         this.fxEntryService = fxEntryService;
@@ -131,30 +126,25 @@ public class EmployeePayrollConfigService {
     }
 
     /**
-     * Net for a given gross, by the real payroll engine, WITHOUT saving anything. Uses the
-     * country/contract the screen is currently showing when the caller sends them (they may
-     * not be saved yet) — {@code form.paysId/contractType} first, then the top-level
-     * {@code paysId/contractType} — otherwise the saved/default ones.
-     *
-     * <p>Family and benefits from {@code form} are not used here: the engine reads the family
-     * from RH and benefits-in-kind do not enter its net (see class doc).
+     * Net for a given gross, WITHOUT saving anything — by the same engine as the Simulateur
+     * screen and as {@link #calculateGross} (see class doc). Uses the values the screen is
+     * currently showing when the caller sends them (they may not be saved yet):
+     * {@code form} first, then the top-level {@code paysId/contractType} (older clients),
+     * otherwise the saved/default config; family from RH unless the form overrides it.
      */
     public CalculateNetResponse calculateNet(Long profileUserId, CalculateNetRequest req) {
-        CalculationFormValues form = req.form();
-        Long paysId = form != null && form.paysId() != null ? form.paysId() : req.paysId();
-        String contract = form != null && form.contractType() != null && !form.contractType().isBlank()
-                ? form.contractType() : req.contractType();
-        if (paysId == null || contract == null || contract.isBlank()) {
-            EmployeePayrollConfigDto cfg = getOrDefault(profileUserId);
-            if (paysId == null) paysId = cfg.paysId();
-            if (contract == null || contract.isBlank()) contract = cfg.contractType();
-        }
-        if (paysId == null) {
-            throw new IllegalArgumentException(
-                    "Impossible de calculer le net : aucun pays configuré pour cet employé.");
-        }
-        BigDecimal gross = toWorkingCurrency(paysId, req.grossSalary(), req.inputCurrency()).amount();
-        return new CalculateNetResponse(previewNet(profileUserId, paysId, contract, gross));
+        CalculationFormValues f = req.form();
+        Long paysId = f != null && f.paysId() != null ? f.paysId() : req.paysId();
+        String contract = f != null && f.contractType() != null && !f.contractType().isBlank()
+                ? f.contractType() : req.contractType();
+        CalculationFormValues form = new CalculationFormValues(paysId,
+                contract == null || contract.isBlank() ? null : ContractTypeCodes.normalize(contract),
+                f == null ? null : f.selectedBenefitCodes(),
+                f == null ? null : f.isMarried(),
+                f == null ? null : f.childrenCount());
+        EngineInputs in = engineInputs(profileUserId, "net", form);
+        BigDecimal gross = toWorkingCurrency(in.cfg().paysId(), req.grossSalary(), req.inputCurrency()).amount();
+        return new CalculateNetResponse(simulatorNet(in, gross));
     }
 
     public CalculateNetResponse calculateNet(Long profileUserId, BigDecimal grossSalary, String inputCurrency) {
@@ -182,7 +172,7 @@ public class EmployeePayrollConfigService {
         EngineInputs in = engineInputs(profileUserId, "brut", form);
         PayrollSimulatorService.PayrollResult result = simulatorService.computeFromNet(
                 in.toWorking(netSalary, inputCurrency), in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                in.cfg().contractType(), 22, in.cfg().isMarried(), in.cfg().childrenCount());
+                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount());
 
         // The gross to type in (base): without the fixed primes and meal voucher the engine adds itself.
         BigDecimal gross = in.isConverted(inputCurrency)
@@ -351,13 +341,17 @@ public class EmployeePayrollConfigService {
                 ? new Converted(entity.getCurrentGrossSalary(), entity.getInputCurrency(), entity.getInputAmountOriginal())
                 : toWorkingCurrency(req.paysId(), req.currentGrossSalary(), req.inputCurrency());
 
-        // The net is the engine's, from the gross being saved — never a client-side value that
-        // may have been computed with other inputs. Kept from the request only when the engine
-        // cannot compute (no gross, or country not set up in the engine).
+        // The net is the simulator engine's (same as the Simulateur screen), from the gross,
+        // country, contract and benefits being saved — never a client-side value that may have
+        // been computed with other inputs. Kept from the request only when the engine cannot
+        // compute (no gross, or no active parameter set for the country).
         BigDecimal net = req.currentNetSalary();
         if (gross.amount() != null && gross.amount().signum() > 0) {
             try {
-                net = previewNet(profileUserId, req.paysId(), contract, gross.amount());
+                EngineInputs in = engineInputs(profileUserId, "net",
+                        new CalculationFormValues(req.paysId(), contract,
+                                req.selectedBenefitCodes() != null ? req.selectedBenefitCodes() : List.of(), null, null));
+                net = simulatorNet(in, gross.amount());
             } catch (RuntimeException ex) {
                 log.warn("upsert: net non recalculé pour l'employé {} ({}), valeur transmise conservée",
                         profileUserId, ex.getMessage());
@@ -441,17 +435,14 @@ public class EmployeePayrollConfigService {
                 && existing.getInputAmountOriginal().compareTo(req.currentGrossSalary()) != 0;
     }
 
-    private BigDecimal previewNet(Long profileUserId, Long paysId, String contract, BigDecimal grossInWorkingCurrency) {
-        YearMonth period = YearMonth.now();
-        RunPayrollRequest run = new RunPayrollRequest();
-        run.setEmployeeId(profileUserId);
-        run.setPaysId(paysId);
-        run.setPeriodYear(period.getYear());
-        run.setPeriodMonth(period.getMonthValue());
-        run.setContractTypeCode(ContractTypeCodes.normalize(contract));
-        run.setJoursOuvresMois(PREVIEW_WORKING_DAYS);
-        run.setTriggeredBy("employee-config-preview");
-        return orchestrator.preview(run, grossInWorkingCurrency).getAggregateNet();
+    /** Gross (the base gross typed in, in the working currency) → net in hand, by the
+     *  simulator: the inverse of {@link #calculateGross}'s computeFromNet, same defaults
+     *  (no TaxOptions → full year, default rules), same engine as the Simulateur screen. */
+    private BigDecimal simulatorNet(EngineInputs in, BigDecimal grossInWorkingCurrency) {
+        return simulatorService.computeFromGross(
+                grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
+                .netInHand();
     }
 
     /**
