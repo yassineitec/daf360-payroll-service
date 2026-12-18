@@ -135,7 +135,8 @@ public class PayrollOrchestrator {
 
         // 7. Persist forex snapshots — fire-and-forget; don't fail the run if forex fails
         try {
-            forexService.fetchAndPersist(saved.getId(), request.getPaysId());
+            forexService.fetchAndPersist(saved.getId(), request.getPaysId(),
+                java.time.YearMonth.of(saved.getPeriodYear(), saved.getPeriodMonth()));
         } catch (Exception ignored) {
             // forex snapshot failure must never abort a payroll run
         }

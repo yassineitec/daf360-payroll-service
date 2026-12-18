@@ -102,7 +102,7 @@ public class CalibrationFinanceService {
 
         // Resolve the FX snapshot ONCE for this generation run instead of re-querying
         // payroll_countries per line/forecast.
-        FxSnapshotService.FxSnapshot fx = fxService.resolve(paysId);
+        FxSnapshotService.FxSnapshot fx = fxService.resolve(paysId, monthOf(period));
 
         // ── F.04 — create two budget lines ──
         budgetLineRepo.save(buildBudgetLine(ps, paysId, period, "EMPLOYER_LOADED",
@@ -168,5 +168,15 @@ public class CalibrationFinanceService {
         f.setLocalCurrency(fx.currency());
         f.setHeadcount(headcount);
         return f;
+    }
+
+    /** Mois des taux = période de calibration (AAAA-MM), mois en cours si illisible. */
+    static YearMonth monthOf(String period) {
+        if (period == null || period.length() < 7) return null;
+        try {
+            return YearMonth.parse(period.substring(0, 7));
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
     }
 }

@@ -42,6 +42,52 @@ public class EmployeePayrollConfigController {
         return service.getSavedContractTypes(userIds);
     }
 
+    // ── Self-service (shell « Mon profil », 2026-12-10) ───────────────────────────────────
+    // The employee reads THEIR OWN pay: the id comes from the token, never from the URL.
+    // What they see: current gross/net, currency, effective date, contract, benefits, and the
+    // dated history of their salary — not who typed or approved it, nor the internal reason.
+
+    public record MyRemunerationDto(String contractType, java.math.BigDecimal currentGrossSalary,
+                                    java.math.BigDecimal currentNetSalary, String workingCurrency,
+                                    java.time.LocalDate effectiveDate, List<String> selectedBenefitCodes,
+                                    boolean configured) {}
+
+    public record MySalaryChangeDto(Long id, java.time.LocalDate effectiveDate, java.time.OffsetDateTime changedAt,
+                                    String contractType,
+                                    java.math.BigDecimal currentGrossSalary, java.math.BigDecimal currentNetSalary,
+                                    java.math.BigDecimal previousGrossSalary, java.math.BigDecimal previousNetSalary,
+                                    String workingCurrency,
+                                    List<EmployeePayrollConfigHistoryDto.BenefitSnapshot> benefits) {}
+
+    @GetMapping("/me")
+    @PreAuthorize("isAuthenticated()")
+    public MyRemunerationDto me() {
+        Long me = requireMe();
+        EmployeePayrollConfigDto c = service.getOrDefault(me);
+        return new MyRemunerationDto(c.contractType(), c.currentGrossSalary(), c.currentNetSalary(),
+                c.workingCurrency(), c.effectiveDate(), c.selectedBenefitCodes(), c.updatedAt() != null);
+    }
+
+    @GetMapping("/me/history")
+    @PreAuthorize("isAuthenticated()")
+    public List<MySalaryChangeDto> myHistory() {
+        return service.getHistory(requireMe()).stream()
+                .map(h -> new MySalaryChangeDto(h.id(), h.effectiveDate(), h.changedAt(), h.contractType(),
+                        h.currentGrossSalary(), h.currentNetSalary(),
+                        h.previousGrossSalary(), h.previousNetSalary(),
+                        h.workingCurrency(), h.benefits()))
+                .toList();
+    }
+
+    private Long requireMe() {
+        Long me = userContext.currentUserId();
+        if (me == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.UNAUTHORIZED, "Utilisateur non identifié");
+        }
+        return me;
+    }
+
     @GetMapping("/{profileUserId}")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_EMPLOYEE_CONFIG + "','" + PermissionCatalog.MANAGE_EMPLOYEE_CONFIG + "')")
     public EmployeePayrollConfigDto get(@PathVariable Long profileUserId) {

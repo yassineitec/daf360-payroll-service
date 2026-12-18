@@ -1,18 +1,21 @@
 package com.daf360.payroll.modules.ref.service;
 
-import com.daf360.payroll.modules.ref.repository.PayrollFxRateRepository;
+import com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService.RateKind;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.YearMonth;
 import java.util.Map;
 
 /**
- * Converts a simulator-entered amount from any currency payroll_fx_rates has a cached rate for
- * into the country's working currency, composing through EUR (every cached rate is relative to
- * EUR, mirroring finance's own RATE_EUR_<CODE> convention). Used ONLY at simulation-request
- * entry, before PayrollSimulatorService is called -- the engine itself never sees a currency
- * other than the country's working one.
+ * Converts an amount entered in any currency into the country's working currency, composing
+ * through EUR. Used ONLY at entry (simulator, employee config, variable elements of a payroll
+ * month), before the engine runs -- the engine itself never sees a currency other than the
+ * country's working one.
+ *
+ * <p>Depuis le 2026-12-08 : taux mensuels de la finance ({@link PayrollMonthlyFxService}, taux
+ * moyen) — au mois de paie pour les éléments variables, au mois en cours pour une saisie.
  */
 @Service
 public class FxEntryConversionService {
@@ -30,10 +33,10 @@ public class FxEntryConversionService {
             53L, "EGP"   // Egypte
     );
 
-    private final PayrollFxRateRepository fxRateRepo;
+    private final PayrollMonthlyFxService monthlyFx;
 
-    public FxEntryConversionService(PayrollFxRateRepository fxRateRepo) {
-        this.fxRateRepo = fxRateRepo;
+    public FxEntryConversionService(PayrollMonthlyFxService monthlyFx) {
+        this.monthlyFx = monthlyFx;
     }
 
     /** True when {@code currencyCode} is {@code paysId}'s own real currency per {@link
@@ -43,36 +46,46 @@ public class FxEntryConversionService {
                 && currencyCode.equalsIgnoreCase(NATIVE_CURRENCY_BY_PAYS_ID.get(paysId));
     }
 
+    /** Au taux du mois en cours. */
+    public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency) {
+        return convert(amount, fromCurrency, toCurrency, (YearMonth) null);
+    }
+
     /**
      * @param amount        the amount as entered, in {@code fromCurrency}
      * @param fromCurrency  the currency the user actually typed the amount in
      * @param toCurrency    the country's working currency (what the engine must receive)
-     * @throws FxEntryConversionException if either currency has no cached rate
+     * @param month         mois du taux (nul = mois en cours)
+     * @throws FxEntryConversionException if either currency has no monthly rate
      */
-    public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency) {
+    public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency, YearMonth month) {
         if (fromCurrency == null || fromCurrency.equalsIgnoreCase(toCurrency)) return amount;
-
-        BigDecimal fromRate = rateToEur(fromCurrency);
-        BigDecimal toRate = rateToEur(toCurrency);
+        BigDecimal fromRate = rateToEur(fromCurrency, month);
+        BigDecimal toRate = rateToEur(toCurrency, month);
         return amount.multiply(fromRate).divide(toRate, 4, RoundingMode.HALF_UP);
     }
 
-    /**
-     * Same as {@link #convert(BigDecimal, String, String)}, but first checks whether {@code
-     * fromCurrency} is {@code paysId}'s own native currency -- if so, returns the amount
-     * unchanged instead of running it through payroll_fx_rates.
-     */
+    /** Same as {@link #convert(BigDecimal, String, String)}, but a no-op when {@code fromCurrency}
+     *  is {@code paysId}'s own native currency. */
     public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency, Long paysId) {
-        if (isNativeCurrency(paysId, fromCurrency)) return amount;
-        return convert(amount, fromCurrency, toCurrency);
+        return convert(amount, fromCurrency, toCurrency, paysId, null);
     }
 
-    private BigDecimal rateToEur(String currency) {
+    /** Idem, au taux de {@code month} (mois de paie des éléments variables). */
+    public BigDecimal convert(BigDecimal amount, String fromCurrency, String toCurrency, Long paysId, YearMonth month) {
+        if (isNativeCurrency(paysId, fromCurrency)) return amount;
+        return convert(amount, fromCurrency, toCurrency, month);
+    }
+
+    private BigDecimal rateToEur(String currency, YearMonth month) {
+        if (currency == null || currency.isBlank()) {
+            throw new FxEntryConversionException("Devise manquante : conversion impossible.");
+        }
         if ("EUR".equalsIgnoreCase(currency)) return BigDecimal.ONE;
-        return fxRateRepo.findByCurrencyCode(currency.toUpperCase())
-                .map(r -> r.getRateToEur())
+        return monthlyFx.eurRate(currency, month, RateKind.AVG)
+                .map(PayrollMonthlyFxService.EurRate::eurPerUnit)
                 .orElseThrow(() -> new FxEntryConversionException(
-                        "Aucun taux de change disponible pour '" + currency
-                                + "'. Le synchronisateur de taux n'a peut-être pas encore tourné."));
+                        "Aucun taux mensuel pour '" + currency.toUpperCase()
+                                + "' (Administration → Taux de change, paire " + currency.toUpperCase() + "/EUR)."));
     }
 }

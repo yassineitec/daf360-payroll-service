@@ -232,7 +232,7 @@ public class PayrollVariableInputsService {
         List<PayrollVariableInputs.Bonus> bonuses = new ArrayList<>();
         BigDecimal bonusesTotal = BigDecimal.ZERO;
         for (EmployeePayrollBonus b : bonusRepo.findByProfileUserIdAndPeriodYearAndPeriodMonthOrderByIdAsc(employeeId, year, month)) {
-            BigDecimal converted = toWorkingCurrency(b.getAmount(), b.getCurrency(), currency, paysId,
+            BigDecimal converted = toWorkingCurrency(b.getAmount(), b.getCurrency(), currency, paysId, java.time.YearMonth.of(year, month),
                     "la prime « " + b.getLabel() + " »", warnings);
             bonuses.add(new PayrollVariableInputs.Bonus(b.getId(), b.getLabel(), b.getAmount(), b.getCurrency(), converted));
             bonusesTotal = bonusesTotal.add(converted);
@@ -244,7 +244,7 @@ public class PayrollVariableInputsService {
         for (Object[] row : installmentRepo.findWithheldFromPay(employeeId, year, month)) {
             SalaryAdvanceInstallment i = (SalaryAdvanceInstallment) row[0];
             String advCurrency = (String) row[1];
-            BigDecimal converted = toWorkingCurrency(i.getAmount(), advCurrency, currency, paysId,
+            BigDecimal converted = toWorkingCurrency(i.getAmount(), advCurrency, currency, paysId, java.time.YearMonth.of(year, month),
                     "l'échéance d'avance n° " + i.getSeq(), warnings);
             advances.add(new PayrollVariableInputs.Advance(i.getSalaryAdvanceId(), i.getSeq(), i.getAmount(),
                     advCurrency, converted, i.getStatus().name()));
@@ -317,11 +317,13 @@ public class PayrollVariableInputsService {
     }
 
     private BigDecimal toWorkingCurrency(BigDecimal amount, String from, String to, Long paysId,
+                                         java.time.YearMonth month,
                                          String what, List<String> warnings) {
         if (amount == null) return BigDecimal.ZERO;
         if (from == null || from.isBlank() || to == null || to.isBlank() || from.equalsIgnoreCase(to)) return amount;
         try {
-            return fx.convert(amount, from, to, paysId).setScale(3, RoundingMode.HALF_UP);
+            // Taux mensuel du mois de paie (finance), comme les pages finance.
+            return fx.convert(amount, from, to, paysId, month).setScale(3, RoundingMode.HALF_UP);
         } catch (Exception e) {
             warnings.add("Conversion " + from + " → " + to + " impossible pour " + what
                     + " : montant repris tel quel.");

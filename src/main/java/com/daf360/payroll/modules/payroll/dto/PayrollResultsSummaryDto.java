@@ -21,5 +21,18 @@ public record PayrollResultsSummaryDto(
         BigDecimal totalNet,
         BigDecimal totalLoadedCost,
         int convergenceFailures,
-        OffsetDateTime lastCalculatedAt
-) {}
+        OffsetDateTime lastCalculatedAt,
+        /** Devise des totaux quand ils ont été convertis (?currency=), chaque mois au taux mensuel
+         *  de la finance de ce mois ; nul = totaux dans {@code currencyCode}. */
+        String convertedCurrency,
+        /** Au moins un taux mensuel utilisé est provisoire (≈). */
+        boolean fxApproximate
+) {
+    public PayrollResultsSummaryDto(Long paysId, String currencyCode, Integer periodYear, Integer periodMonth,
+                                    int employeeCount, BigDecimal totalGross, BigDecimal totalNet,
+                                    BigDecimal totalLoadedCost, int convergenceFailures,
+                                    OffsetDateTime lastCalculatedAt) {
+        this(paysId, currencyCode, periodYear, periodMonth, employeeCount, totalGross, totalNet,
+                totalLoadedCost, convergenceFailures, lastCalculatedAt, null, false);
+    }
+}

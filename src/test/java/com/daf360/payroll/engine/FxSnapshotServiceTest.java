@@ -3,6 +3,7 @@ package com.daf360.payroll.engine;
 import com.daf360.payroll.config.AppProperties;
 import com.daf360.payroll.modules.payroll.entity.PayrollCountry;
 import com.daf360.payroll.modules.payroll.repository.PayrollCountryRepository;
+import com.daf360.payroll.modules.ref.service.MonthlyFxStub;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -10,22 +11,23 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.YearMonth;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * payroll_countries is now the authoritative source for a pays's currency and conversion
- * rates — app.fx-rates (YAML) only fills in whatever a DB row doesn't (yet) carry, per field,
- * not per row: a row with a currency but no rate still falls back to YAML for that one rate.
+ * Devise : payroll_countries, puis le YAML app.fx-rates. Taux (depuis le 2026-12-08) : taux
+ * mensuels de la finance au mois demandé — les taux de payroll_countries et du YAML ne sont
+ * plus lus.
  */
 @ExtendWith(MockitoExtension.class)
 class FxSnapshotServiceTest {
@@ -35,38 +37,29 @@ class FxSnapshotServiceTest {
     @Mock AppProperties appProperties;
     @Mock PayrollCountryRepository countryRepo;
 
+    MonthlyFxStub fx;
     FxSnapshotService service;
 
     @BeforeEach
     void setUp() {
-        service = new FxSnapshotService(appProperties, countryRepo);
+        fx = new MonthlyFxStub();
+        service = new FxSnapshotService(appProperties, countryRepo, fx.service);
         AppProperties.FxRateEntry yaml = new AppProperties.FxRateEntry();
         yaml.setCurrency("TND");
-        yaml.setEur(new BigDecimal("0.300"));
-        yaml.setUsd(new BigDecimal("0.325"));
-        yaml.setChf(new BigDecimal("0.316"));
+        yaml.setEur(new BigDecimal("9.999"));   // ne doit plus jamais être lu
+        yaml.setUsd(new BigDecimal("9.999"));
+        yaml.setChf(new BigDecimal("9.999"));
         lenient().when(appProperties.getFxRates()).thenReturn(Map.of(String.valueOf(PAYS_ID), yaml));
     }
 
-    private static PayrollCountry countryWithAllFields() {
+    private static PayrollCountry country(String currency) {
         PayrollCountry c = new PayrollCountry();
         c.setPaysId(PAYS_ID);
         c.setActive(true);
-        c.setCurrencyCode("USD");
-        c.setEurRate(new BigDecimal("0.900"));
-        c.setUsdRate(new BigDecimal("1.000"));
-        c.setChfRate(new BigDecimal("0.850"));
-        return c;
-    }
-
-    private static PayrollCountry countryWithNoRates() {
-        PayrollCountry c = new PayrollCountry();
-        c.setPaysId(PAYS_ID);
-        c.setActive(true);
-        c.setCurrencyCode(null);
-        c.setEurRate(null);
-        c.setUsdRate(null);
-        c.setChfRate(null);
+        c.setCurrencyCode(currency);
+        c.setEurRate(new BigDecimal("3.350"));   // valeur locale réelle, dans le mauvais sens : ignorée
+        c.setUsdRate(new BigDecimal("0.325"));
+        c.setChfRate(new BigDecimal("0.316"));
         return c;
     }
 
@@ -74,217 +67,101 @@ class FxSnapshotServiceTest {
 
     @Test
     void localCurrency_activeRowWithCurrencySet_returnsDbValue() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
-
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("USD")));
         assertEquals("USD", service.localCurrency(PAYS_ID));
     }
 
     @Test
     void localCurrency_activeRowWithoutCurrency_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithNoRates()));
-
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country(null)));
         assertEquals("TND", service.localCurrency(PAYS_ID));
     }
 
     @Test
     void localCurrency_noRowAtAll_fallsBackToYaml() {
         when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
-
         assertEquals("TND", service.localCurrency(PAYS_ID));
     }
 
     @Test
-    void inactiveRow_isIgnoredEvenThoughFindByPaysIdWouldFindIt_allFourFieldsFallBackToYaml() {
-        // The table has a row for this pays with every value set, but it's inactive —
-        // findByPaysIdAndActiveTrue (correctly) excludes it at the query level, so the service
-        // must fall through to YAML for every field, and must never consult the unfiltered
-        // findByPaysId as a shortcut.
-        PayrollCountry inactiveWithValues = countryWithAllFields();
-        inactiveWithValues.setActive(false);
-        lenient().when(countryRepo.findByPaysId(PAYS_ID)).thenReturn(Optional.of(inactiveWithValues));
+    void inactiveRow_isIgnored_neverConsultsUnfilteredLookup() {
+        lenient().when(countryRepo.findByPaysId(PAYS_ID)).thenReturn(Optional.of(country("USD")));
         when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
-
         assertEquals("TND", service.localCurrency(PAYS_ID));
-        assertEquals(new BigDecimal("0.300"), service.eurRate(PAYS_ID));
-        assertEquals(new BigDecimal("0.325"), service.usdRate(PAYS_ID));
-        assertEquals(new BigDecimal("0.316"), service.chfRate(PAYS_ID));
         verify(countryRepo, never()).findByPaysId(any());
     }
 
-    // ── eurRate ──────────────────────────────────────────────────────────────
+    // ── Taux : taux mensuels de la finance ──────────────────────────────────
 
     @Test
-    void eurRate_activeRowWithRateSet_returnsDbValue() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
+    void rates_comeFromMonthlyRates_notFromPayrollCountriesNorYaml() {
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("TND")));
+        fx.put("TND", "0.30").put("USD", "0.90").put("CHF", "1.05");
 
-        assertEquals(new BigDecimal("0.900"), service.eurRate(PAYS_ID));
+        assertThat(service.eurRate(PAYS_ID)).isEqualByComparingTo("0.30");
+        assertThat(service.usdRate(PAYS_ID)).isEqualByComparingTo("0.3333333333333333");
+        assertThat(service.chfRate(PAYS_ID)).isEqualByComparingTo("0.2857142857142857");
+        assertThat(service.convertToEur(new BigDecimal("1000"), PAYS_ID)).isEqualByComparingTo("300.0000");
     }
 
     @Test
-    void eurRate_activeRowWithNullRate_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithNoRates()));
+    void noMonthlyRate_meansNoRate_neverALegacyOne() {
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("TND")));
 
-        assertEquals(new BigDecimal("0.300"), service.eurRate(PAYS_ID));
+        assertNull(service.eurRate(PAYS_ID));
+        assertNull(service.usdRate(PAYS_ID));
+        assertNull(service.chfRate(PAYS_ID));
+        assertNull(service.convertToEur(new BigDecimal("1000"), PAYS_ID));
     }
 
     @Test
-    void eurRate_noRowAtAll_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
-
-        assertEquals(new BigDecimal("0.300"), service.eurRate(PAYS_ID));
-    }
-
-    // ── usdRate ──────────────────────────────────────────────────────────────
-
-    @Test
-    void usdRate_activeRowWithRateSet_returnsDbValue() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
-
-        assertEquals(new BigDecimal("1.000"), service.usdRate(PAYS_ID));
+    void noCurrencyAnywhere_everythingIsNull() {
+        when(countryRepo.findByPaysIdAndActiveTrue(999L)).thenReturn(Optional.empty());
+        FxSnapshotService.FxSnapshot s = service.resolve(999L);
+        assertNull(s.currency());
+        assertNull(s.eur());
+        assertNull(s.usd());
+        assertNull(s.chf());
     }
 
     @Test
-    void usdRate_activeRowWithNullRate_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithNoRates()));
+    void resolve_withMonth_usesThatMonthsRates() {
+        YearMonth march = YearMonth.of(2026, 3);
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("TND")));
+        fx.put("TND", "0.30").put("TND", march, "0.29", false);
 
-        assertEquals(new BigDecimal("0.325"), service.usdRate(PAYS_ID));
+        FxSnapshotService.FxSnapshot s = service.resolve(PAYS_ID, march);
+
+        assertEquals("TND", s.currency());
+        assertThat(s.eur()).isEqualByComparingTo("0.29");
+        assertEquals(march, s.month());
+        assertThat(s.approximate()).isFalse();
+        assertThat(service.convertToEur(new BigDecimal("1000"), s)).isEqualByComparingTo("290.0000");
+        assertNull(service.convertToUsd(new BigDecimal("1000"), s));   // pas de taux USD
     }
 
     @Test
-    void usdRate_noRowAtAll_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
+    void resolve_defaultsToCurrentMonth_andFlagsProvisionalRates() {
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("TND")));
+        fx.put("TND", MonthlyFxStub.NOW, "0.30", true);
 
-        assertEquals(new BigDecimal("0.325"), service.usdRate(PAYS_ID));
-    }
+        FxSnapshotService.FxSnapshot s = service.resolve(PAYS_ID);
 
-    // ── chfRate ──────────────────────────────────────────────────────────────
-
-    @Test
-    void chfRate_activeRowWithRateSet_returnsDbValue() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
-
-        assertEquals(new BigDecimal("0.850"), service.chfRate(PAYS_ID));
+        assertEquals(MonthlyFxStub.NOW, s.month());
+        assertThat(s.approximate()).isTrue();
     }
 
     @Test
-    void chfRate_activeRowWithNullRate_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithNoRates()));
-
-        assertEquals(new BigDecimal("0.316"), service.chfRate(PAYS_ID));
+    void euroCountry_eurIsIdentity() {
+        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(country("EUR")));
+        assertThat(service.eurRate(PAYS_ID)).isEqualByComparingTo("1");
     }
 
     @Test
-    void chfRate_noRowAtAll_fallsBackToYaml() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
-
-        assertEquals(new BigDecimal("0.316"), service.chfRate(PAYS_ID));
-    }
-
-    // ── no YAML entry either: everything is null, nothing blows up ─────────────
-
-    @Test
-    void whenNeitherDbNorYamlHasAnything_everythingIsNull() {
-        when(countryRepo.findByPaysIdAndActiveTrue(eq(999L))).thenReturn(Optional.empty());
-        when(appProperties.getFxRates()).thenReturn(Map.of());
-
-        assertNull(service.localCurrency(999L));
-        assertNull(service.eurRate(999L));
-        assertNull(service.usdRate(999L));
-        assertNull(service.chfRate(999L));
-    }
-
-    // ── conversions still work through the new resolution path ─────────────────
-
-    @Test
-    void convertToEur_usesDbRate_whenPresent() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
-
-        BigDecimal result = service.convertToEur(new BigDecimal("1000"), PAYS_ID);
-
-        assertEquals(0, new BigDecimal("900.0000").compareTo(result));
-    }
-
-    // ── resolve() + FxSnapshot-based conversions ────────────────────────────────
-
-    @Test
-    void resolve_activeRowWithAllFields_returnsSnapshotMatchingDbValues() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.of(countryWithAllFields()));
-
-        FxSnapshotService.FxSnapshot fx = service.resolve(PAYS_ID);
-
-        assertEquals("USD", fx.currency());
-        assertEquals(new BigDecimal("0.900"), fx.eur());
-        assertEquals(new BigDecimal("1.000"), fx.usd());
-        assertEquals(new BigDecimal("0.850"), fx.chf());
-    }
-
-    @Test
-    void resolve_noRowAtAll_fallsBackToYamlForEveryField() {
-        when(countryRepo.findByPaysIdAndActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
-
-        FxSnapshotService.FxSnapshot fx = service.resolve(PAYS_ID);
-
-        assertEquals("TND", fx.currency());
-        assertEquals(new BigDecimal("0.300"), fx.eur());
-        assertEquals(new BigDecimal("0.325"), fx.usd());
-        assertEquals(new BigDecimal("0.316"), fx.chf());
-    }
-
-    @Test
-    void convertToEur_withSnapshot_usesSnapshotRate_whenPresent() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot(
-                "USD", new BigDecimal("0.900"), new BigDecimal("1.000"), new BigDecimal("0.850"));
-
-        BigDecimal result = service.convertToEur(new BigDecimal("1000"), fx);
-
-        assertEquals(0, new BigDecimal("900.0000").compareTo(result));
-    }
-
-    @Test
-    void convertToUsd_withSnapshot_usesSnapshotRate_whenPresent() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot(
-                "USD", new BigDecimal("0.900"), new BigDecimal("1.000"), new BigDecimal("0.850"));
-
-        BigDecimal result = service.convertToUsd(new BigDecimal("1000"), fx);
-
-        assertEquals(0, new BigDecimal("1000.0000").compareTo(result));
-    }
-
-    @Test
-    void convertToChf_withSnapshot_usesSnapshotRate_whenPresent() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot(
-                "USD", new BigDecimal("0.900"), new BigDecimal("1.000"), new BigDecimal("0.850"));
-
-        BigDecimal result = service.convertToChf(new BigDecimal("1000"), fx);
-
-        assertEquals(0, new BigDecimal("850.0000").compareTo(result));
-    }
-
-    @Test
-    void convertToEur_withSnapshot_nullRate_returnsNull() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot("TND", null, null, null);
-
-        assertNull(service.convertToEur(new BigDecimal("1000"), fx));
-    }
-
-    @Test
-    void convertToUsd_withSnapshot_nullRate_returnsNull() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot("TND", null, null, null);
-
-        assertNull(service.convertToUsd(new BigDecimal("1000"), fx));
-    }
-
-    @Test
-    void convertToChf_withSnapshot_nullRate_returnsNull() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot("TND", null, null, null);
-
-        assertNull(service.convertToChf(new BigDecimal("1000"), fx));
-    }
-
-    @Test
-    void convertToEur_withSnapshot_zeroRate_returnsNull() {
-        FxSnapshotService.FxSnapshot fx = new FxSnapshotService.FxSnapshot("TND", BigDecimal.ZERO, null, null);
-
-        assertNull(service.convertToEur(new BigDecimal("1000"), fx));
+    void convertWithSnapshot_nullOrZeroRate_returnsNull() {
+        FxSnapshotService.FxSnapshot s = new FxSnapshotService.FxSnapshot("TND", BigDecimal.ZERO, null, new BigDecimal("0.28"));
+        assertNull(service.convertToEur(new BigDecimal("100"), s));
+        assertNull(service.convertToUsd(new BigDecimal("100"), s));
+        assertThat(service.convertToChf(new BigDecimal("100"), s)).isEqualByComparingTo("28.0000");
     }
 }
