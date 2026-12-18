@@ -7,8 +7,7 @@ import com.daf360.payroll.modules.ref.entity.PaysRef;
 import com.daf360.payroll.modules.ref.entity.UsersRef;
 import com.daf360.payroll.modules.ref.repository.PaysRefRepository;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
-import com.daf360.payroll.modules.ref.repository.PayrollFxRateRepository;
-import com.daf360.payroll.modules.ref.entity.PayrollFxRate;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,7 +18,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +41,7 @@ public class ProfileSyncService {
     private final UsersRefRepository usersRefRepository;
     private final AppProperties appProperties;
     private final PayrollCountryRepository payrollCountryRepository;
-    private final PayrollFxRateRepository fxRateRepository;
+    private final PayrollMonthlyFxService monthlyFx;
 
     @Value("${app.rh-service-url:http://localhost:8888}")
     private String rhServiceUrl;
@@ -56,13 +54,13 @@ public class ProfileSyncService {
                               UsersRefRepository usersRefRepository,
                               AppProperties appProperties,
                               PayrollCountryRepository payrollCountryRepository,
-                              PayrollFxRateRepository fxRateRepository) {
+                              PayrollMonthlyFxService monthlyFx) {
         this.restTemplate = restTemplate;
         this.paysRefRepository = paysRefRepository;
         this.usersRefRepository = usersRefRepository;
         this.appProperties = appProperties;
         this.payrollCountryRepository = payrollCountryRepository;
-        this.fxRateRepository = fxRateRepository;
+        this.monthlyFx = monthlyFx;
     }
 
     @Scheduled(fixedDelay = 15 * 60 * 1_000, initialDelay = 5_000)
@@ -226,38 +224,16 @@ public class ProfileSyncService {
     }
 
     /**
-     * Polls finance's fx-rates endpoint (its admin-maintained RATE_EUR_<CODE> rows) and
-     * rebuilds payroll_fx_rates from it wholesale -- this cache is never edited by hand, so
-     * there is nothing to merge: every synced row simply overwrites its prior value.
+     * Taux mensuels de la finance (2026-12-08) : recopie le mois en cours et les 12 précédents
+     * dans payroll_monthly_fx_rates ({@link PayrollMonthlyFxService#syncRecentMonths()}).
+     * Remplace l'ancienne copie d'un taux unique par devise (payroll_fx_rates, plus lue).
      */
     void syncFxRates() {
         try {
-            ResponseEntity<List<Map<String, Object>>> response = restTemplate.exchange(
-                    facturationServiceUrl + "/api/fact/ref/fx-rates",
-                    HttpMethod.GET, null,
-                    new ParameterizedTypeReference<>() {});
-
-            List<Map<String, Object>> rates = response.getBody();
-            if (rates == null || rates.isEmpty()) {
-                log.warn("fx-rates sync: {} returned no rate — payroll_fx_rates left untouched",
-                        facturationServiceUrl + "/api/fact/ref/fx-rates");
-                return;
-            }
-
-            LocalDateTime now = LocalDateTime.now();
-            List<PayrollFxRate> entities = rates.stream().map(m -> {
-                PayrollFxRate rate = new PayrollFxRate();
-                rate.setCurrencyCode((String) m.get("currencyCode"));
-                rate.setRateToEur(new java.math.BigDecimal(m.get("rateToEur").toString()));
-                rate.setSyncedAt(now);
-                return rate;
-            }).toList();
-
-            fxRateRepository.saveAll(entities);
-            log.info("Synced {} FX rates from facturation-service", entities.size());
+            monthlyFx.syncRecentMonths();
         } catch (Exception e) {
-            log.warn("fx-rates sync failed against {}: {}",
-                    facturationServiceUrl + "/api/fact/ref/fx-rates", e.getMessage());
+            log.warn("Synchro des taux mensuels échouée contre {} : {}",
+                    facturationServiceUrl + "/api/fact/ref/fx-rates/monthly", e.getMessage());
         }
     }
 }

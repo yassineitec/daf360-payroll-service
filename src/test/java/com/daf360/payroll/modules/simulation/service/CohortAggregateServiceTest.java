@@ -15,8 +15,7 @@ import com.daf360.payroll.modules.parameterset.entity.SocialChargeRate;
 import com.daf360.payroll.modules.parameterset.service.ParameterSetService;
 import com.daf360.payroll.modules.payroll.entity.PayrollCountry;
 import com.daf360.payroll.modules.payroll.repository.PayrollCountryRepository;
-import com.daf360.payroll.modules.ref.entity.PayrollFxRate;
-import com.daf360.payroll.modules.ref.repository.PayrollFxRateRepository;
+import com.daf360.payroll.modules.ref.service.MonthlyFxStub;
 import com.daf360.payroll.modules.ref.service.FxEntryConversionService;
 import com.daf360.payroll.modules.simulation.client.HrEmployeeClient;
 import com.daf360.payroll.modules.simulation.client.HrEmployeeClient.HrEmployeeDto;
@@ -135,14 +134,10 @@ class CohortAggregateServiceTest {
     private CohortFxResolver fxResolver() {
         FxSnapshotService snap = mock(FxSnapshotService.class);
         when(snap.localCurrency(TN)).thenReturn("TND");
-        PayrollFxRateRepository rates = mock(PayrollFxRateRepository.class);
-        when(rates.findByCurrencyCode("TND")).thenReturn(Optional.of(fx("TND", "0.300000")));
-        when(rates.findByCurrencyCode("CHF")).thenReturn(Optional.of(fx("CHF", "1.088613")));
-        PayrollCountryRepository countries = mock(PayrollCountryRepository.class);
-        PayrollCountry tn = new PayrollCountry();
-        tn.setEurRate(new BigDecimal("1.000000"));     // the stored (wrong) static rate — must be ignored
-        when(countries.findByPaysIdAndActiveTrue(TN)).thenReturn(Optional.of(tn));
-        return new CohortFxResolver(snap, rates, countries, new AppProperties());
+        // Taux mensuels de la finance (mois en cours) — le taux statique de payroll_countries
+        // n'est plus lu du tout.
+        MonthlyFxStub monthly = new MonthlyFxStub().put("TND", "0.300000").put("CHF", "1.088613");
+        return new CohortFxResolver(snap, monthly.service);
     }
 
     // ── A2 — visibility ─────────────────────────────────────────────────────────────────
@@ -293,11 +288,11 @@ class CohortAggregateServiceTest {
     // ── A6 — FX ─────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("A6: TND→EUR comes from payroll_fx_rates (0.300), not the stored static 1.000")
+    @DisplayName("A6: TND→EUR comes from the monthly rates (0.300), not a static 1.000")
     void fx_tunisiaEurIsNotOne() {
         CohortAggregateResponse r = service.aggregate(group("G2", null, null, null, null), INDIVIDUAL);
         assertThat(r.fx().eurRate()).isEqualByComparingTo("0.3");
-        assertThat(r.fx().eurSource()).isEqualTo(CohortFxResolver.SRC_SYNCED);
+        assertThat(r.fx().eurSource()).isEqualTo(CohortFxResolver.SRC_MONTHLY);
         assertThat(r.currentMonthlyCostEur()).isEqualByComparingTo(r.currentMonthlyCost().multiply(new BigDecimal("0.3")));
         assertThat(r.currentMonthlyCostEur()).isNotEqualByComparingTo(r.currentMonthlyCost());
         assertThat(r.fx().chfRate()).isCloseTo(new BigDecimal("0.275580"), within(new BigDecimal("0.000001")));
@@ -562,7 +557,7 @@ class CohortAggregateServiceTest {
         FxSnapshotService snap = mock(FxSnapshotService.class);
         when(snap.resolve(TN)).thenReturn(new FxSnapshotService.FxSnapshot("TND", null, null, null));
         return new IndividualSimulationService(paramSets, simulator, snap,
-                new FxEntryConversionService(mock(PayrollFxRateRepository.class)),
+                new FxEntryConversionService(new MonthlyFxStub().service),
                 mock(SimulationResultRepository.class), om, hr);
     }
 
@@ -647,11 +642,4 @@ class CohortAggregateServiceTest {
         return b;
     }
 
-    private static PayrollFxRate fx(String code, String toEur) {
-        PayrollFxRate r = new PayrollFxRate();
-        r.setCurrencyCode(code);
-        r.setRateToEur(new BigDecimal(toEur));
-        r.setSyncedAt(LocalDateTime.of(2026, 11, 24, 17, 10));
-        return r;
-    }
 }

@@ -1,149 +1,96 @@
 package com.daf360.payroll.modules.ref.service;
 
-import com.daf360.payroll.modules.ref.entity.PayrollFxRate;
-import com.daf360.payroll.modules.ref.repository.PayrollFxRateRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
-import java.util.Optional;
+import java.time.YearMonth;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
+/** Conversion d'un montant saisi, aux taux mensuels de la finance (2026-12-08). */
 class FxEntryConversionServiceTest {
 
-    @Mock PayrollFxRateRepository fxRateRepo;
-
+    private MonthlyFxStub fx;
     private FxEntryConversionService service;
 
-    @Test
-    void convert_sameCurrency_returnsAmountUnchanged() {
-        service = new FxEntryConversionService(fxRateRepo);
-
-        BigDecimal result = service.convert(new BigDecimal("198.00"), "EUR", "EUR");
-
-        assertEquals(new BigDecimal("198.00"), result);
+    @BeforeEach
+    void setUp() {
+        fx = new MonthlyFxStub();
+        service = new FxEntryConversionService(fx.service);
     }
 
     @Test
-    void convert_tndToEur_appliesRateDirectly() {
-        service = new FxEntryConversionService(fxRateRepo);
-        PayrollFxRate tnd = new PayrollFxRate();
-        tnd.setCurrencyCode("TND");
-        tnd.setRateToEur(new BigDecimal("0.300000"));
-        when(fxRateRepo.findByCurrencyCode("TND")).thenReturn(Optional.of(tnd));
+    void convert_sameCurrency_returnsAmountUnchanged() {
+        assertEquals(new BigDecimal("198.00"), service.convert(new BigDecimal("198.00"), "EUR", "EUR"));
+    }
 
-        // 198 TND x 0.300000 EUR/TND / 1 (EUR working currency) = 59.4000
-        BigDecimal result = service.convert(new BigDecimal("198"), "TND", "EUR");
-
-        assertEquals(0, new BigDecimal("59.4000").compareTo(result));
+    @Test
+    void convert_tndToEur_appliesCurrentMonthRate() {
+        fx.put("TND", "0.300000");
+        // 198 TND x 0.30 EUR/TND = 59.4000 EUR
+        assertEquals(0, new BigDecimal("59.4000").compareTo(service.convert(new BigDecimal("198"), "TND", "EUR")));
     }
 
     @Test
     void convert_tndToUsd_pivotsThroughEur() {
-        service = new FxEntryConversionService(fxRateRepo);
-        PayrollFxRate tnd = new PayrollFxRate();
-        tnd.setCurrencyCode("TND");
-        tnd.setRateToEur(new BigDecimal("0.300000"));
-        PayrollFxRate usd = new PayrollFxRate();
-        usd.setCurrencyCode("USD");
-        usd.setRateToEur(new BigDecimal("0.920000"));
-        when(fxRateRepo.findByCurrencyCode("TND")).thenReturn(Optional.of(tnd));
-        when(fxRateRepo.findByCurrencyCode("USD")).thenReturn(Optional.of(usd));
-
+        fx.put("TND", "0.300000").put("USD", "0.920000");
         // 100 TND -> 30 EUR -> 30 / 0.92 = 32.6087 USD
-        BigDecimal result = service.convert(new BigDecimal("100"), "TND", "USD");
-
-        assertEquals(0, new BigDecimal("32.6087").compareTo(result));
+        assertEquals(0, new BigDecimal("32.6087").compareTo(service.convert(new BigDecimal("100"), "TND", "USD")));
     }
 
     @Test
-    void convert_unknownCurrency_throwsFxEntryConversionException() {
-        service = new FxEntryConversionService(fxRateRepo);
-        when(fxRateRepo.findByCurrencyCode("XYZ")).thenReturn(Optional.empty());
+    void convert_eurToTnd_dividesByRate() {
+        fx.put("TND", "0.300000");
+        // 30 EUR / 0.30 = 100 TND
+        assertEquals(0, new BigDecimal("100.0000").compareTo(service.convert(new BigDecimal("30"), "EUR", "TND")));
+    }
 
-        assertThrows(FxEntryConversionException.class,
+    @Test
+    void convert_usesTheRequestedMonth_notTheCurrentOne() {
+        YearMonth march = YearMonth.of(2026, 3);
+        fx.put("TND", "0.300000").put("TND", march, "0.290000", false);
+        // 100 TND au taux de mars = 29 EUR (et non 30 au taux de décembre)
+        assertEquals(0, new BigDecimal("29.0000").compareTo(
+                service.convert(new BigDecimal("100"), "TND", "EUR", march)));
+    }
+
+    @Test
+    void convert_noRateAtAll_throws() {
+        FxEntryConversionException ex = assertThrows(FxEntryConversionException.class,
                 () -> service.convert(new BigDecimal("100"), "XYZ", "EUR"));
-    }
-
-    @Test
-    void convert_nullFromCurrency_returnsAmountUnchanged() {
-        service = new FxEntryConversionService(fxRateRepo);
-
-        BigDecimal result = service.convert(new BigDecimal("415.40"), null, "EUR");
-
-        assertEquals(new BigDecimal("415.40"), result);
+        assertTrue(ex.getMessage().contains("XYZ"));
     }
 
     @Test
     void isNativeCurrency_tndForTunisia_returnsTrue() {
-        service = new FxEntryConversionService(fxRateRepo);
-
         assertTrue(service.isNativeCurrency(179L, "TND"));
         assertTrue(service.isNativeCurrency(179L, "tnd"));
     }
 
     @Test
-    void isNativeCurrency_eurForTunisia_returnsFalse() {
-        service = new FxEntryConversionService(fxRateRepo);
-
-        assertFalse(service.isNativeCurrency(179L, "EUR"));
-    }
-
-    @Test
     void isNativeCurrency_egpForEgypt_returnsTrue() {
-        service = new FxEntryConversionService(fxRateRepo);
-
         assertTrue(service.isNativeCurrency(53L, "EGP"));
     }
 
     @Test
-    void isNativeCurrency_tndForEgypt_returnsFalse() {
-        service = new FxEntryConversionService(fxRateRepo);
-
-        assertFalse(service.isNativeCurrency(53L, "TND"));
-    }
-
-    @Test
-    void isNativeCurrency_unknownPaysId_returnsFalse() {
-        service = new FxEntryConversionService(fxRateRepo);
-
+    void isNativeCurrency_foreignOrUnknown_returnsFalse() {
+        assertFalse(service.isNativeCurrency(179L, "EUR"));
         assertFalse(service.isNativeCurrency(999L, "TND"));
-    }
-
-    @Test
-    void isNativeCurrency_nullCurrency_returnsFalse() {
-        service = new FxEntryConversionService(fxRateRepo);
-
         assertFalse(service.isNativeCurrency(179L, null));
     }
 
     @Test
     void convert_fourArg_nativeCurrencyForTunisia_returnsAmountUnchangedWithoutRateLookup() {
-        service = new FxEntryConversionService(fxRateRepo);
-
-        BigDecimal result = service.convert(new BigDecimal("2070.28"), "TND", "EUR", 179L);
-
-        assertEquals(new BigDecimal("2070.28"), result);
-        verifyNoInteractions(fxRateRepo);
+        assertEquals(new BigDecimal("2070.28"), service.convert(new BigDecimal("2070.28"), "TND", "EUR", 179L));
+        verifyNoInteractions(fx.repo);
     }
 
     @Test
     void convert_fourArg_nonNativeCurrency_appliesRealConversion() {
-        service = new FxEntryConversionService(fxRateRepo);
-        PayrollFxRate usd = new PayrollFxRate();
-        usd.setCurrencyCode("USD");
-        usd.setRateToEur(new BigDecimal("0.920000"));
-        when(fxRateRepo.findByCurrencyCode("USD")).thenReturn(Optional.of(usd));
-
-        // 100 USD entered for Tunisia (a genuinely foreign currency there) -> 92.0000 EUR
-        BigDecimal result = service.convert(new BigDecimal("100"), "USD", "EUR", 179L);
-
-        assertEquals(0, new BigDecimal("92.0000").compareTo(result));
+        fx.put("USD", "0.920000");
+        // 100 USD entered for Tunisia -> 92.0000 EUR
+        assertEquals(0, new BigDecimal("92.0000").compareTo(service.convert(new BigDecimal("100"), "USD", "EUR", 179L)));
     }
 }

@@ -4,7 +4,7 @@ import com.daf360.payroll.modules.payroll.entity.PayrollCountry;
 import com.daf360.payroll.modules.payroll.repository.PayrollCountryRepository;
 import com.daf360.payroll.modules.ref.entity.PaysRef;
 import com.daf360.payroll.modules.ref.entity.UsersRef;
-import com.daf360.payroll.modules.ref.repository.PayrollFxRateRepository;
+import com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService;
 import com.daf360.payroll.modules.ref.repository.PaysRefRepository;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
 import com.daf360.payroll.modules.ref.service.ProfileSyncService;
@@ -26,18 +26,18 @@ public class RefController {
     private final PaysRefRepository paysRefRepository;
     private final UsersRefRepository usersRefRepository;
     private final ProfileSyncService profileSyncService;
-    private final PayrollFxRateRepository fxRateRepository;
+    private final PayrollMonthlyFxService monthlyFx;
     private final PayrollCountryRepository payrollCountryRepository;
 
     public RefController(PaysRefRepository paysRefRepository,
                          UsersRefRepository usersRefRepository,
                          ProfileSyncService profileSyncService,
-                         PayrollFxRateRepository fxRateRepository,
+                         PayrollMonthlyFxService monthlyFx,
                          PayrollCountryRepository payrollCountryRepository) {
         this.paysRefRepository = paysRefRepository;
         this.usersRefRepository = usersRefRepository;
         this.profileSyncService = profileSyncService;
-        this.fxRateRepository = fxRateRepository;
+        this.monthlyFx = monthlyFx;
         this.payrollCountryRepository = payrollCountryRepository;
     }
 
@@ -86,20 +86,39 @@ public class RefController {
         return usersRefRepository.findByIsEmployeeTrueOrderByFullNameAsc();
     }
 
-    public record FxRateDto(String currencyCode, java.math.BigDecimal rateToEur) {}
+    /**
+     * @param rateToEur           EUR pour 1 unité, taux moyen du mois (flux)
+     * @param approximate         taux moyen provisoire (≈)
+     * @param monthEndRateToEur   EUR pour 1 unité, taux de fin de mois (soldes), nul si absent
+     * @param monthEndApproximate taux de fin de mois provisoire (≈)
+     * @param month               mois des taux (AAAA-MM)
+     */
+    public record FxRateDto(String currencyCode, java.math.BigDecimal rateToEur, boolean approximate,
+                            java.math.BigDecimal monthEndRateToEur, boolean monthEndApproximate,
+                            String month) {}
 
-    /** Currencies the simulator's and employee-config's amount fields can offer, with their
-     *  cached rate-to-EUR -- the frontend never does its own FX math, it only needs the list
-     *  of available codes. */
+    /** Devises proposées par les champs montant (simulateur, config employé) et taux d'affichage :
+     *  taux mensuels de la finance (2026-12-08) pour {@code month} (AAAA-MM, absent = mois en
+     *  cours), comme les pages finance. Mêmes deux premiers champs qu'avant (currencyCode,
+     *  rateToEur), le front actuel continue de fonctionner. */
     @GetMapping("/fx-rates")
     @PreAuthorize("hasAnyAuthority('"
         + PermissionCatalog.VIEW_PARAMSET + "','"
         + PermissionCatalog.RUN_SIMULATION + "','"
         + PermissionCatalog.VIEW_EMPLOYEE_CONFIG + "','"
         + PermissionCatalog.MANAGE_EMPLOYEE_CONFIG + "')")
-    public List<FxRateDto> listFxRates() {
-        return fxRateRepository.findAll().stream()
-                .map(r -> new FxRateDto(r.getCurrencyCode(), r.getRateToEur()))
+    public List<FxRateDto> listFxRates(@RequestParam(required = false) String month) {
+        java.time.YearMonth ym;
+        try {
+            ym = month == null || month.isBlank() ? monthlyFx.currentMonth() : java.time.YearMonth.parse(month.trim());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "Mois attendu au format AAAA-MM.");
+        }
+        String m = ym.toString();
+        return monthlyFx.ratesForMonth(ym).stream()
+                .map(r -> new FxRateDto(r.currencyCode(), r.rateToEur(), r.approximate(),
+                        r.monthEndRateToEur(), r.monthEndApproximate(), m))
                 .toList();
     }
 

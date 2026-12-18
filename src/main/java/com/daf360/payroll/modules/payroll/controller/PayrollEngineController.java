@@ -52,6 +52,7 @@ public class PayrollEngineController {
     private final PayrollCountryRepository countryRepo;
     private final PayrollRubriqueDefRepository rubriqueRepo;
     private final PayrollResultRepository resultRepo;
+    private final com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService monthlyFx;
 
     /** Journal « Activité » d'Admin › Paramètres moteur : le circuit de validation. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -78,7 +79,8 @@ public class PayrollEngineController {
                                     KpiHistoryService kpiService,
                                     PayrollCountryRepository countryRepo,
                                     PayrollRubriqueDefRepository rubriqueRepo,
-                                    PayrollResultRepository resultRepo) {
+                                    PayrollResultRepository resultRepo,
+                                    com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService monthlyFx) {
         this.orchestrator = orchestrator;
         this.workflowService = workflowService;
         this.calibrationService = calibrationService;
@@ -86,6 +88,7 @@ public class PayrollEngineController {
         this.countryRepo = countryRepo;
         this.rubriqueRepo = rubriqueRepo;
         this.resultRepo = resultRepo;
+        this.monthlyFx = monthlyFx;
     }
 
     // ── Engine run ────────────────────────────────────────────────────────────
@@ -124,9 +127,10 @@ public class PayrollEngineController {
             @RequestParam Long paysId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) List<Long> employeeIds) {
+            @RequestParam(required = false) List<Long> employeeIds,
+            @RequestParam(name = "currency", required = false) String displayCurrency) {
         String currency = countryRepo.findByPaysId(paysId).map(PayrollCountry::getCurrencyCode).orElse(null);
-        return summarize(paysId, currency, from, to, employeeIds);
+        return summarize(paysId, currency, from, to, employeeIds, displayCurrency);
     }
 
     /**
@@ -157,9 +161,10 @@ public class PayrollEngineController {
     public List<PayrollResultsSummaryDto> getAllResultsSummaries(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) List<Long> employeeIds) {
+            @RequestParam(required = false) List<Long> employeeIds,
+            @RequestParam(name = "currency", required = false) String displayCurrency) {
         return countryRepo.findAll().stream()
-            .map(c -> summarize(c.getPaysId(), c.getCurrencyCode(), from, to, employeeIds))
+            .map(c -> summarize(c.getPaysId(), c.getCurrencyCode(), from, to, employeeIds, displayCurrency))
             .toList();
     }
 
@@ -180,7 +185,8 @@ public class PayrollEngineController {
      * {@code periodYear}/{@code periodMonth} du résumé = dernier mois inclus.
      */
     private PayrollResultsSummaryDto summarize(Long paysId, String currency,
-                                               LocalDate from, LocalDate to, List<Long> employeeIds) {
+                                               LocalDate from, LocalDate to, List<Long> employeeIds,
+                                               String displayCurrency) {
         Set<Long> only = employeeIds == null || employeeIds.isEmpty() ? null : new HashSet<>(employeeIds);
         // Bornes absentes = tout l'historique (fromKey(null) = 0, toKey(null) = 999912).
         List<PayrollResult> raw = resultRepo.findByPaysIdAndPeriodKeyBetween(paysId, fromKey(from), toKey(to));
@@ -199,6 +205,11 @@ public class PayrollEngineController {
         PayrollResult last = rows.stream()
             .max(Comparator.comparingInt(r -> r.getPeriodYear() * 100 + r.getPeriodMonth()))
             .orElseThrow();
+        String target = displayCurrency == null || displayCurrency.isBlank() ? null : displayCurrency.trim().toUpperCase();
+        if (target != null && currency != null && !target.equalsIgnoreCase(currency)) {
+            PayrollResultsSummaryDto converted = convertedSummary(paysId, currency, target, rows, last);
+            if (converted != null) return converted;
+        }
         return new PayrollResultsSummaryDto(
             paysId, currency, last.getPeriodYear(), last.getPeriodMonth(),
             // Collaborateurs distincts (sur une période de plusieurs mois, chacun une fois).
@@ -211,6 +222,40 @@ public class PayrollEngineController {
             (int) rows.stream().filter(r -> !r.isConvergenceOk()).count(),
             rows.stream().map(PayrollResult::getCalculatedAt).filter(Objects::nonNull)
                 .max(Comparator.naturalOrder()).orElse(null));
+    }
+
+    /**
+     * Totaux convertis dans {@code target} comme les pages finance (2026-12-08) : chaque résultat
+     * au taux mensuel moyen de SON mois de paie. Nul si un mois n'a aucun taux : les totaux
+     * restent alors dans la devise du pays (jamais de taux deviné).
+     */
+    private PayrollResultsSummaryDto convertedSummary(Long paysId, String currency, String target,
+                                                      List<PayrollResult> rows, PayrollResult last) {
+        java.util.Map<java.time.YearMonth, java.util.Optional<com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService.Rate>> rates =
+            new java.util.HashMap<>();
+        BigDecimal gross = BigDecimal.ZERO, net = BigDecimal.ZERO, loaded = BigDecimal.ZERO;
+        boolean approximate = false;
+        for (PayrollResult r : rows) {
+            java.time.YearMonth ym = java.time.YearMonth.of(r.getPeriodYear(), r.getPeriodMonth());
+            var rate = rates.computeIfAbsent(ym, m -> monthlyFx.rate(currency, target, m,
+                com.daf360.payroll.modules.ref.service.PayrollMonthlyFxService.RateKind.AVG));
+            if (rate.isEmpty()) return null;
+            BigDecimal k = rate.get().value();
+            approximate |= rate.get().approximate();
+            if (r.getAggregateGross() != null) gross = gross.add(r.getAggregateGross().multiply(k));
+            BigDecimal n = r.getAggregateNet() != null ? r.getAggregateNet() : r.getStrate5();
+            if (n != null) net = net.add(n.multiply(k));
+            if (r.getLoadedCost() != null) loaded = loaded.add(r.getLoadedCost().multiply(k));
+        }
+        java.math.RoundingMode hu = java.math.RoundingMode.HALF_UP;
+        return new PayrollResultsSummaryDto(
+            paysId, currency, last.getPeriodYear(), last.getPeriodMonth(),
+            (int) rows.stream().map(PayrollResult::getEmployeeId).distinct().count(),
+            gross.setScale(4, hu), net.setScale(4, hu), loaded.setScale(4, hu),
+            (int) rows.stream().filter(r -> !r.isConvergenceOk()).count(),
+            rows.stream().map(PayrollResult::getCalculatedAt).filter(Objects::nonNull)
+                .max(Comparator.naturalOrder()).orElse(null),
+            target, approximate);
     }
 
     private static BigDecimal sum(List<PayrollResult> rows, Function<PayrollResult, BigDecimal> field) {
