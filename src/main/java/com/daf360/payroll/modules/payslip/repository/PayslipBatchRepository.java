@@ -15,4 +15,6 @@ public interface PayslipBatchRepository extends JpaRepository<PayslipBatch, Long
     List<PayslipBatch> findByPaysIdInOrderByCreatedAtDescIdDesc(Collection<Long> paysIds, Pageable page);
 
     Optional<PayslipBatch> findFirstByActivityRef(String activityRef);
+
+    List<PayslipBatch> findByPaysIdAndPeriodYearAndPeriodMonth(Long paysId, Integer periodYear, Integer periodMonth);
 }
