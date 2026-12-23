@@ -1,8 +1,8 @@
 package com.daf360.payroll.modules.payslip.service;
 
 import com.daf360.payroll.modules.payslip.dto.PayslipBatchDtos.*;
-import com.daf360.payroll.modules.payslip.entity.PayslipBatch;
-import com.daf360.payroll.modules.payslip.entity.PayslipLine;
+import com.daf360.payroll.modules.payslip.entity.*;
+import com.daf360.payroll.modules.payslip.repository.PayslipBatchAuditRepository;
 import com.daf360.payroll.modules.payslip.repository.PayslipBatchRepository;
 import com.daf360.payroll.modules.payslip.repository.PayslipLineRepository;
 import com.daf360.payroll.modules.ref.entity.PaysRef;
@@ -10,6 +10,8 @@ import com.daf360.payroll.modules.ref.repository.PaysRefRepository;
 import com.daf360.payroll.modules.ref.service.UserContextService;
 import com.daf360.payroll.security.PaysScopeContext;
 import com.daf360.payroll.security.PaysScopeGuard;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,9 +21,20 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
- * Enregistre et relit les lots de fiches de paie (tables payslip_batches / payslip_lines).
+ * Enregistre et relit les lots de fiches de paie.
+ *
+ * <p>Un seul lot par pays et par mois dans payslip_batches / payslip_lines (le lot en cours).
+ * Chaque action est écrite dans payslip_batch_audit (V34) ; le lot qui sort de
+ * payslip_batches y est gardé en JSON, ce qui permet de le restaurer :
+ * <ul>
+ *   <li>CREATE — 1er lot du mois ;</li>
+ *   <li>REPLACE — « Changer » : le nouveau lot remplace le lot en cours ;</li>
+ *   <li>RESTORE — « Restaurer » : un lot remplacé redevient le lot en cours ;</li>
+ *   <li>ARCHIVE — lot plus ancien que le lot en cours (repris du navigateur), gardé remplacé d'emblée.</li>
+ * </ul>
  *
  * <p>Le traitement lui-même (lecture du PDF, matricule, montants, dépôt SharePoint) reste dans
  * daf360-rh-service : ce service garde seulement son résultat, page par page, et les totaux
@@ -30,41 +43,164 @@ import java.util.stream.Collectors;
 @Service
 public class PayslipBatchRecordService {
 
-    /** Lots renvoyés par la liste, du plus récent au plus ancien. */
+    /** Lots renvoyés par la liste (en cours + remplacés), du plus récent au plus ancien. */
     static final int LIST_MAX = 500;
     private static final String DUPLICATE = "DUPLICATE";
 
     private final PayslipBatchRepository batches;
     private final PayslipLineRepository lines;
+    private final PayslipBatchAuditRepository audits;
     private final PaysRefRepository paysRefs;
     private final UserContextService userContext;
     private final PaysScopeGuard scopeGuard;
+    private final ObjectMapper json;
 
     public PayslipBatchRecordService(PayslipBatchRepository batches, PayslipLineRepository lines,
-                                     PaysRefRepository paysRefs, UserContextService userContext,
-                                     PaysScopeGuard scopeGuard) {
+                                     PayslipBatchAuditRepository audits, PaysRefRepository paysRefs,
+                                     UserContextService userContext, PaysScopeGuard scopeGuard, ObjectMapper json) {
         this.batches = batches;
         this.lines = lines;
+        this.audits = audits;
         this.paysRefs = paysRefs;
         this.userContext = userContext;
         this.scopeGuard = scopeGuard;
+        this.json = json;
     }
 
     /**
-     * Enregistre un lot. Un lot déjà enregistré avec la même {@code activityRef} (reprise
-     * relancée) n'est pas dupliqué : on renvoie celui en base.
+     * Enregistre un lot. Le plus récent du mois devient le lot en cours et l'autre est gardé
+     * dans l'audit — un lot plus ancien repris du navigateur y va donc directement. Un lot
+     * déjà enregistré avec la même {@code activityRef} (reprise relancée) n'est pas dupliqué.
      */
     @Transactional
     public BatchDto save(SaveBatchRequest req) {
         scopeGuard.requireInScope(req.paysId());
         String ref = blankToNull(req.activityRef());
         if (ref != null) {
-            Optional<PayslipBatch> already = batches.findFirstByActivityRef(ref);
-            if (already.isPresent()) return toDto(already.get());
+            Optional<Long> already = batches.findFirstByActivityRef(ref).map(PayslipBatchFields::getId)
+                    .or(() -> audits.findReplacedByActivityRef(ref).stream().findFirst().map(PayslipBatchAudit::getReplacedBatchId));
+            if (already.isPresent()) return get(already.get());
         }
 
-        BatchResult r = req.result();
+        Long userId = userContext.currentUserId();
+        OffsetDateTime createdAt = req.processedAt() != null ? req.processedAt() : OffsetDateTime.now();
+        long id = batches.nextId();
         PayslipBatch b = new PayslipBatch();
+        fill(b, id, req, ref, createdAt, userId);
+        List<PayslipLine> rows = toLines(req.result().details(), id);
+        Optional<PayslipBatch> current = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
+                req.paysId(), req.periodYear(), req.periodMonth());
+
+        if (current.isPresent() && createdAt.isBefore(current.get().getCreatedAt())) {
+            // Plus ancien que le lot en cours : gardé remplacé d'emblée, le lot en cours ne bouge pas.
+            audit(current.get().getId(), b, PayslipBatchAudit.ARCHIVE, PayslipBatchSnapshot.of(b, rows), userId);
+            return get(id);
+        }
+        String action = current.isPresent() ? PayslipBatchAudit.REPLACE : PayslipBatchAudit.CREATE;
+        PayslipBatchSnapshot out = current.map(this::takeOut).orElse(null);
+        batches.saveAndFlush(b);
+        lines.saveAllAndFlush(rows);
+        audit(id, b, action, out, userId);
+        return get(id);
+    }
+
+    /**
+     * Remet un lot remplacé en cours pour son pays et son mois ; le lot en cours est gardé dans
+     * l'audit, remplacé par lui. Ne touche qu'à la base : les fiches déposées dans SharePoint
+     * restent celles du dernier envoi (le PDF d'origine n'est pas conservé).
+     */
+    @Transactional
+    public BatchDto restore(Long id) {
+        if (batches.existsById(id)) throw new IllegalStateException("Ce lot est déjà le lot en cours de son mois.");
+        PayslipBatchAudit last = audits.findReplaced(id)
+                .orElseThrow(() -> new NoSuchElementException("Lot de fiches de paie introuvable : " + id));
+        scopeGuard.requireInScope(last.getPaysId());
+        Long userId = userContext.currentUserId();
+        PayslipBatchSnapshot target = read(last);
+
+        PayslipBatchSnapshot out = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
+                target.paysId(), target.periodYear(), target.periodMonth()).map(this::takeOut).orElse(null);
+        PayslipBatch b = new PayslipBatch();
+        target.copyTo(b);
+        batches.saveAndFlush(b);
+        lines.saveAllAndFlush(target.lines().stream().map(l -> {
+            PayslipLine row = new PayslipLine();
+            row.setBatchId(id);
+            l.copyTo(row);
+            return row;
+        }).toList());
+        audit(id, b, PayslipBatchAudit.RESTORE, out, userId);
+        return get(id);
+    }
+
+    /** Lots visibles par l'appelant (pays de son périmètre), en cours puis remplacés, du plus récent au plus ancien. */
+    @Transactional(readOnly = true)
+    public List<BatchDto> list() {
+        PageRequest page = PageRequest.of(0, LIST_MAX);
+        List<PayslipBatch> cur;
+        List<PayslipBatchAudit> replaced;
+        PaysScopeContext.PaysScope scope = PaysScopeGuard.isSuperAdmin() ? null : userContext.getCurrentUserPaysScope();
+        if (PaysScopeGuard.isSuperAdmin() || (scope != null && scope.all())) {
+            cur = batches.findAllByOrderByCreatedAtDescIdDesc(page);
+            replaced = audits.findReplaced();
+        } else if (scope == null || scope.paysIds().isEmpty()) {
+            return List.of();
+        } else {
+            cur = batches.findByPaysIdInOrderByCreatedAtDescIdDesc(scope.paysIds(), page);
+            replaced = audits.findReplacedByPays(scope.paysIds());
+        }
+        return Stream.concat(currentDtos(cur).stream(), replacedDtos(replaced).stream())
+                .sorted(Comparator.comparing(BatchDto::processedAt).thenComparing(BatchDto::id).reversed())
+                .limit(LIST_MAX)
+                .toList();
+    }
+
+    /** Un lot, en cours ou remplacé. */
+    @Transactional(readOnly = true)
+    public BatchDto get(Long id) {
+        Optional<PayslipBatch> cur = batches.findById(id);
+        if (cur.isPresent()) {
+            scopeGuard.requireInScope(cur.get().getPaysId());
+            return currentDtos(List.of(cur.get())).get(0);
+        }
+        PayslipBatchAudit last = audits.findReplaced(id)
+                .orElseThrow(() -> new NoSuchElementException("Lot de fiches de paie introuvable : " + id));
+        scopeGuard.requireInScope(last.getPaysId());
+        return replacedDtos(List.of(last)).get(0);
+    }
+
+    // ── Écriture ─────────────────────────────────────────────────────────────
+
+    /** Retire le lot en cours (et ses fiches) de payslip_batches ; renvoie son contenu pour l'audit. */
+    private PayslipBatchSnapshot takeOut(PayslipBatch current) {
+        List<PayslipLine> rows = lines.findByBatchIdInOrderByBatchIdAscPageNumberAsc(List.of(current.getId()));
+        PayslipBatchSnapshot snap = PayslipBatchSnapshot.of(current, rows);
+        lines.deleteAllInBatch(rows);
+        batches.delete(current);
+        batches.flush();   // la place du mois (index unique) doit être libre avant l'insertion suivante
+        return snap;
+    }
+
+    private void audit(long batchId, PayslipBatchFields period, String action, PayslipBatchSnapshot out, Long userId) {
+        PayslipBatchAudit a = new PayslipBatchAudit();
+        a.setBatchId(batchId);
+        a.setPaysId(period.getPaysId());
+        a.setPeriodYear(period.getPeriodYear());
+        a.setPeriodMonth(period.getPeriodMonth());
+        a.setAction(action);
+        if (out != null) {
+            a.setReplacedBatchId(out.id());
+            a.setSnapshot(write(out));
+        }
+        a.setDoneBy(userId);
+        a.setDoneAt(OffsetDateTime.now());
+        audits.saveAndFlush(a);
+    }
+
+    private static void fill(PayslipBatchFields b, long id, SaveBatchRequest req, String ref,
+                             OffsetDateTime createdAt, Long userId) {
+        BatchResult r = req.result();
+        b.setId(id);
         b.setPaysId(req.paysId());
         b.setPeriodYear(req.periodYear());
         b.setPeriodMonth(req.periodMonth());
@@ -79,16 +215,17 @@ public class PayslipBatchRecordService {
         b.setGrossTotal(total(r.details(), PageResult::grossSalary));
         b.setContributionsTotal(total(r.details(), PageResult::totalContributions));
         b.setNetTotal(total(r.details(), PageResult::netPay));
-        b.setCreatedBy(userContext.currentUserId());
-        b.setCreatedAt(req.processedAt() != null ? req.processedAt() : OffsetDateTime.now());
-        PayslipBatch saved = batches.save(b);
+        b.setCreatedBy(userId);
+        b.setCreatedAt(createdAt);
+    }
 
+    private static List<PayslipLine> toLines(List<PageResult> details, long batchId) {
         List<PayslipLine> rows = new ArrayList<>();
         int i = 0;
-        for (PageResult p : r.details()) {
+        for (PageResult p : details) {
             i++;
             PayslipLine l = new PayslipLine();
-            l.setBatchId(saved.getId());
+            l.setBatchId(batchId);
             l.setPageNumber(p.pageNumber() != null ? p.pageNumber() : i);
             l.setMatricule(cut(p.matricule(), 50));
             l.setEmployeeFullName(cut(p.employeeFullName(), 255));
@@ -101,70 +238,70 @@ public class PayslipBatchRecordService {
             l.setNetPay(p.netPay());
             rows.add(l);
         }
-        lines.saveAll(rows);
-        return toDto(saved, rows, paysRefs.findById(saved.getPaysId()).orElse(null));
-    }
-
-    /** Lots visibles par l'appelant (pays de son périmètre), du plus récent au plus ancien. */
-    @Transactional(readOnly = true)
-    public List<BatchDto> list() {
-        PageRequest page = PageRequest.of(0, LIST_MAX);
-        List<PayslipBatch> found;
-        if (PaysScopeGuard.isSuperAdmin()) {
-            found = batches.findAllByOrderByCreatedAtDescIdDesc(page);
-        } else {
-            PaysScopeContext.PaysScope scope = userContext.getCurrentUserPaysScope();
-            if (scope == null) return List.of();
-            found = scope.all()
-                    ? batches.findAllByOrderByCreatedAtDescIdDesc(page)
-                    : scope.paysIds().isEmpty() ? List.of()
-                    : batches.findByPaysIdInOrderByCreatedAtDescIdDesc(scope.paysIds(), page);
-        }
-        return toDtos(found);
-    }
-
-    @Transactional(readOnly = true)
-    public BatchDto get(Long id) {
-        PayslipBatch b = batches.findById(id)
-                .orElseThrow(() -> new NoSuchElementException("Lot de fiches de paie introuvable : " + id));
-        scopeGuard.requireInScope(b.getPaysId());
-        return toDto(b);
+        return rows;
     }
 
     // ── Lecture ──────────────────────────────────────────────────────────────
 
-    private BatchDto toDto(PayslipBatch b) {
-        return toDtos(List.of(b)).get(0);
-    }
-
-    private List<BatchDto> toDtos(List<PayslipBatch> found) {
+    private List<BatchDto> currentDtos(List<PayslipBatch> found) {
         if (found.isEmpty()) return List.of();
-        List<Long> ids = found.stream().map(PayslipBatch::getId).toList();
+        List<Long> ids = found.stream().map(PayslipBatchFields::getId).toList();
         Map<Long, List<PayslipLine>> byBatch = lines.findByBatchIdInOrderByBatchIdAscPageNumberAsc(ids).stream()
-                .collect(Collectors.groupingBy(PayslipLine::getBatchId));
-        Map<Long, PaysRef> pays = paysRefs.findAllById(found.stream().map(PayslipBatch::getPaysId).distinct().toList())
-                .stream().collect(Collectors.toMap(PaysRef::getId, Function.identity()));
+                .collect(Collectors.groupingBy(PayslipLineFields::getBatchId));
+        Map<Long, PaysRef> pays = pays(found.stream().map(PayslipBatchFields::getPaysId));
         return found.stream()
-                .map(b -> toDto(b, byBatch.getOrDefault(b.getId(), List.of()), pays.get(b.getPaysId())))
+                .map(b -> toDto(PayslipBatchSnapshot.of(b, byBatch.getOrDefault(b.getId(), List.of())),
+                        pays.get(b.getPaysId()), null))
                 .toList();
     }
 
-    private static BatchDto toDto(PayslipBatch b, List<PayslipLine> rows, PaysRef pays) {
-        List<PageResult> details = rows.stream()
-                .sorted(Comparator.comparing(PayslipLine::getPageNumber))
-                .map(l -> new PageResult(l.getPageNumber(), l.getMatricule(), l.getReadBy(), l.getEmployeeFullName(),
-                        l.getStatus(), l.getSharePointUrl(), l.getErrorMessage(),
-                        l.getGrossSalary(), l.getTotalContributions(), l.getNetPay()))
+    private List<BatchDto> replacedDtos(List<PayslipBatchAudit> found) {
+        if (found.isEmpty()) return List.of();
+        Map<Long, PaysRef> pays = pays(found.stream().map(PayslipBatchAudit::getPaysId));
+        return found.stream().map(a -> toDto(read(a), pays.get(a.getPaysId()), a)).toList();
+    }
+
+    private Map<Long, PaysRef> pays(Stream<Long> ids) {
+        return paysRefs.findAllById(ids.distinct().toList()).stream()
+                .collect(Collectors.toMap(PaysRef::getId, Function.identity()));
+    }
+
+    /** {@code replacedBy} : la dernière ligne d'audit d'un lot remplacé, null pour le lot en cours. */
+    private static BatchDto toDto(PayslipBatchSnapshot s, PaysRef pays, PayslipBatchAudit replacedBy) {
+        List<PageResult> details = s.lines().stream()
+                .sorted(Comparator.comparing(PayslipBatchSnapshot.Line::pageNumber))
+                .map(l -> new PageResult(l.pageNumber(), l.matricule(), l.readBy(), l.employeeFullName(),
+                        l.status(), l.sharePointUrl(), l.errorMessage(),
+                        l.grossSalary(), l.totalContributions(), l.netPay()))
                 .toList();
-        BatchResult result = new BatchResult(b.getTotalPages(), b.getSuccessCount(), b.getErrorCount(),
-                b.getUnidentifiedCount(), b.getDuplicateCount(), b.getToVerifyCount(), details);
-        return new BatchDto(b.getId(), b.getCreatedAt(), b.getPaysId(),
+        BatchResult result = new BatchResult(s.totalPages(), s.successCount(), s.errorCount(),
+                s.unidentifiedCount(), s.duplicateCount(), s.toVerifyCount(), details);
+        return new BatchDto(s.id(), s.createdAt(), s.paysId(),
                 pays != null ? pays.getFrenchLabel() : null, pays != null ? pays.getIsoCode() : null,
-                b.getPeriodYear(), b.getPeriodMonth(), b.getFileName(), b.getActivityRef(),
-                b.getGrossTotal(), b.getContributionsTotal(), b.getNetTotal(), b.getCreatedBy(), result);
+                s.periodYear(), s.periodMonth(), s.fileName(), s.activityRef(),
+                s.grossTotal(), s.contributionsTotal(), s.netTotal(), s.createdBy(),
+                replacedBy != null ? replacedBy.getBatchId() : null,
+                replacedBy != null ? replacedBy.getDoneAt() : null, result);
     }
 
     // ── Outils ───────────────────────────────────────────────────────────────
+
+    private PayslipBatchSnapshot read(PayslipBatchAudit a) {
+        try {
+            return json.readValue(a.getSnapshot(), PayslipBatchSnapshot.class);
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            throw new IllegalStateException("Contenu illisible pour le lot " + a.getReplacedBatchId()
+                    + " (audit " + a.getId() + ")", e);
+        }
+    }
+
+    private String write(PayslipBatchSnapshot s) {
+        try {
+            return json.writeValueAsString(s);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Lot " + s.id() + " impossible à garder dans l'audit", e);
+        }
+    }
 
     /** Somme d'un montant sur les pages hors doublons ; null si aucune page ne l'a. */
     static BigDecimal total(List<PageResult> details, Function<PageResult, BigDecimal> pick) {

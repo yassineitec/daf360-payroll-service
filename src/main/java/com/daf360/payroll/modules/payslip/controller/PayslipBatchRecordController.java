@@ -39,6 +39,12 @@ public class PayslipBatchRecordController {
         return service.get(id);
     }
 
+    /** Remet ce lot (remplacé) en cours pour son pays et son mois — base seulement. */
+    @PostMapping("/{id}/restore")
+    public BatchDto restore(@PathVariable Long id) {
+        return service.restore(id);
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public BatchDto save(@Valid @RequestBody SaveBatchRequest request) {
