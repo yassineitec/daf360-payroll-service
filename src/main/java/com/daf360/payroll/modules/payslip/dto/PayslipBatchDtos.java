@@ -69,5 +69,8 @@ public final class PayslipBatchDtos {
             BigDecimal contributionsTotal,
             BigDecimal netTotal,
             Long createdBy,
+            /** Lot qui l'a remplacé ; null = lot en cours du pays pour ce mois. */
+            Long replacedById,
+            OffsetDateTime replacedAt,
             BatchResult result) {}
 }

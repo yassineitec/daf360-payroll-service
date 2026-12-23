@@ -278,8 +278,17 @@ public class CohortAggregateService {
                 .collect(Collectors.toMap(EmployeePayrollConfig::getProfileUserId, c -> c, (a, b) -> a));
     }
 
+    /**
+     * Null/blank = all. Otherwise one code, or several separated by commas (multi-select of
+     * /payroll/cohort/new, 2026-12-23): the employee matches if his value is any of them.
+     */
     private static boolean matches(String filter, String value) {
-        return filter == null || filter.isBlank() || filter.trim().equalsIgnoreCase(value == null ? null : value.trim());
+        if (filter == null || filter.isBlank()) return true;
+        String v = value == null ? null : value.trim();
+        for (String code : filter.split(",")) {
+            if (!code.isBlank() && code.trim().equalsIgnoreCase(v)) return true;
+        }
+        return false;
     }
 
     private static String label(String filter) {
