@@ -41,7 +41,10 @@ public class PayslipGrossService {
 
     @Transactional(readOnly = true)
     public MonthGross monthGross(Long paysId, int year, int month) {
-        List<PayslipBatch> found = batches.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
+        // One current batch per pays + month since V33 (UX_payslip_batch_period); replaced
+        // batches live in payslip_batches_archive and never count.
+        List<PayslipBatch> found = batches.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
+                .stream().toList();
         if (found.isEmpty()) return new MonthGross(null, 0, 0);
         List<PayslipLine> rows = lines.findByBatchIdInOrderByBatchIdAscPageNumberAsc(
                 found.stream().map(PayslipBatch::getId).toList());
