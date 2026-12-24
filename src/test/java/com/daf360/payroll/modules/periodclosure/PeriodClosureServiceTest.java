@@ -1,0 +1,193 @@
+package com.daf360.payroll.modules.periodclosure;
+
+import com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSetting;
+import com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSettingRepository;
+import com.daf360.payroll.modules.payroll.repository.PayrollResultRepository;
+import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.*;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class PeriodClosureServiceTest {
+
+    private static final long PAYS = 179L;
+    private final PayrollPeriodClosureRepository closures = mock(PayrollPeriodClosureRepository.class);
+    private final PayrollPeriodClosureEventRepository events = mock(PayrollPeriodClosureEventRepository.class);
+    private final PayrollPeriodSettingRepository settings = mock(PayrollPeriodSettingRepository.class);
+    private final PayrollResultRepository results = mock(PayrollResultRepository.class);
+    private final UsersRefRepository users = mock(UsersRefRepository.class);
+    /** « Aujourd'hui » = 1er décembre 2026, à Tunis. */
+    private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T09:00:00Z"), ZoneId.of("Africa/Tunis"));
+    private PeriodClosureService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new PeriodClosureService(closures, events, settings, results, users, clock);
+        when(closures.save(any())).thenAnswer(inv -> {
+            PayrollPeriodClosure c = inv.getArgument(0);
+            if (c.getId() == null) c.setId(42L);
+            return c;
+        });
+        when(events.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        rule(25, 5);
+    }
+
+    private void rule(Integer day, Integer delay) {
+        PayrollPeriodSetting s = new PayrollPeriodSetting();
+        s.setPaysId(PAYS);
+        s.setClosingDay(day);
+        s.setAutoCloseDelayDays(delay);
+        when(settings.findById(PAYS)).thenReturn(Optional.of(s));
+    }
+
+    private void resultsFor(int year, int month, long count) {
+        List<Object[]> rows = new ArrayList<>();
+        rows.add(new Object[]{month, count});
+        when(results.countEmployeesByMonth(PAYS, year)).thenReturn(rows);
+    }
+
+    private PayrollPeriodClosure stored(int month, String status, boolean suspended) {
+        PayrollPeriodClosure c = new PayrollPeriodClosure();
+        c.setId(7L); c.setPaysId(PAYS); c.setPeriodYear(2026); c.setPeriodMonth(month);
+        c.setStatus(status); c.setAutoCloseSuspended(suspended);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, month)).thenReturn(Optional.of(c));
+        return c;
+    }
+
+    private String lastEventType() {
+        ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
+        verify(events, atLeastOnce()).save(cap.capture());
+        return cap.getValue().getEventType();
+    }
+
+    // ── year view ──
+    @Test void yearListsTwelveMonthsWithRuleDates() {
+        resultsFor(2026, 10, 12);
+        var months = service.year(PAYS, 2026);
+        assertThat(months).hasSize(12);
+        var oct = months.get(9);
+        assertThat(oct.targetDate()).isEqualTo(LocalDate.of(2026, 10, 25));
+        assertThat(oct.targetDateSource()).isEqualTo("RULE");
+        assertThat(oct.autoCloseDate()).isEqualTo(LocalDate.of(2026, 10, 30));
+        assertThat(oct.state()).isEqualTo("OVERDUE");
+        assertThat(oct.resultCount()).isEqualTo(12);
+        assertThat(months.get(8).state()).as("Sept sans résultat").isEqualTo("OVERDUE_NOT_CALCULATED");
+    }
+
+    // ── close ──
+    @Test void closeCreatesTheRowAndAnEvent() {
+        resultsFor(2026, 11, 3);
+        var view = service.close(PAYS, 2026, 11, false, 10L);
+        assertThat(view.status()).isEqualTo("CLOSED");
+        assertThat(view.closedAuto()).isFalse();
+        assertThat(lastEventType()).isEqualTo("CLOSED");
+    }
+    @Test void closeWithoutResultsNeedsConfirmation() {
+        when(results.countEmployeesByMonth(PAYS, 2026)).thenReturn(List.of());
+        assertThatThrownBy(() -> service.close(PAYS, 2026, 11, false, 10L))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("aucun résultat");
+        assertThat(service.close(PAYS, 2026, 11, true, 10L).status()).isEqualTo("CLOSED");
+    }
+    @Test void closeRefusesAFutureMonth() {
+        assertThatThrownBy(() -> service.close(PAYS, 2027, 1, true, 10L))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("futur");
+    }
+    @Test void closeRefusesAnAlreadyClosedMonth() {
+        stored(11, "CLOSED", false);
+        assertThatThrownBy(() -> service.close(PAYS, 2026, 11, true, 10L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+    @Test void manualCloseLiftsTheSuspension() {
+        resultsFor(2026, 11, 3);
+        PayrollPeriodClosure c = stored(11, "OPEN", true);
+        service.close(PAYS, 2026, 11, false, 10L);
+        assertThat(c.isAutoCloseSuspended()).isFalse();
+    }
+
+    // ── reopen ──
+    @Test void reopenNeedsAReasonOfTenCharacters() {
+        stored(10, "CLOSED", false);
+        assertThatThrownBy(() -> service.reopen(PAYS, 2026, 10, "  court  ", 11L))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("motif");
+    }
+    @Test void reopenOpensSuspendsAndLogsTheReason() {
+        PayrollPeriodClosure c = stored(10, "CLOSED", false);
+        c.setClosedBy(10L); c.setClosedAt(OffsetDateTime.now());
+        service.reopen(PAYS, 2026, 10, "Prime oubliée pour deux salariés", 11L);
+        assertThat(c.getStatus()).isEqualTo("OPEN");
+        assertThat(c.getClosedBy()).isNull();
+        assertThat(c.isAutoCloseSuspended()).isTrue();
+        ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
+        verify(events).save(cap.capture());
+        assertThat(cap.getValue().getEventType()).isEqualTo("REOPENED");
+        assertThat(cap.getValue().getReason()).isEqualTo("Prime oubliée pour deux salariés");
+    }
+    @Test void reopenRefusesAnOpenMonth() {
+        stored(10, "OPEN", false);
+        assertThatThrownBy(() -> service.reopen(PAYS, 2026, 10, "Une raison assez longue", 11L))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    // ── closing date ──
+    @Test void dateChangeOnOpenMonthIsLogged() {
+        PayrollPeriodClosure c = stored(12, "OPEN", false);
+        service.setClosingDate(PAYS, 2026, 12, LocalDate.of(2026, 12, 18), 10L);
+        assertThat(c.getClosingDateOverride()).isEqualTo(LocalDate.of(2026, 12, 18));
+        ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
+        verify(events).save(cap.capture());
+        assertThat(cap.getValue().getOldDate()).isEqualTo(LocalDate.of(2026, 12, 25));
+        assertThat(cap.getValue().getNewDate()).isEqualTo(LocalDate.of(2026, 12, 18));
+    }
+    @Test void dateChangeRefusedOnClosedMonth() {
+        stored(10, "CLOSED", false);
+        assertThatThrownBy(() -> service.setClosingDate(PAYS, 2026, 10, null, 10L))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ── run lock ──
+    @Test void runIsRefusedOnAClosedMonth() {
+        stored(10, "CLOSED", false);
+        assertThatThrownBy(() -> service.requireOpenForRun(PAYS, 2026, 10))
+            .isInstanceOf(IllegalStateException.class).hasMessage("Le mois 10/2026 est clôturé — rouvrez-le pour recalculer.");
+    }
+    @Test void runIsAllowedWithoutARow() {
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 9)).thenReturn(Optional.empty());
+        assertThatCode(() -> service.requireOpenForRun(PAYS, 2026, 9)).doesNotThrowAnyException();
+    }
+
+    // ── auto close of one country ──
+    @Test void autoClosesADueCalculatedMonthOnce() {
+        resultsFor(2026, 11, 4);
+        stored(11, "OPEN", false);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
+            .thenReturn(Optional.empty());
+        when(closures.autoCloseIfOpen(eq(7L), any())).thenReturn(1);
+        int closed = service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1));
+        assertThat(closed).isEqualTo(1);
+        assertThat(lastEventType()).isEqualTo("AUTO_CLOSED");
+    }
+    @Test void autoCloseWritesNoEventWhenSomeoneWasFaster() {
+        resultsFor(2026, 11, 4);
+        stored(11, "OPEN", false);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
+            .thenReturn(Optional.empty());
+        when(closures.autoCloseIfOpen(eq(7L), any())).thenReturn(0);
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        verify(events, never()).save(any());
+    }
+    @Test void autoCloseSkipsSuspendedAndUncalculatedMonths() {
+        resultsFor(2026, 11, 4);
+        stored(11, "OPEN", true);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
+            .thenReturn(Optional.empty());
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        verify(closures, never()).autoCloseIfOpen(any(), any());
+    }
+}
