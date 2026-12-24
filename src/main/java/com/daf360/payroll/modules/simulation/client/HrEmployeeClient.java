@@ -166,6 +166,13 @@ public class HrEmployeeClient {
             String     discipline,
             BigDecimal salaireNetRh,
             Boolean    married,
-            Integer    childrenCount
-    ) {}
+            Integer    childrenCount,
+            /** Date d'embauche RH (null pour un RH plus ancien) : période d'imposition de l'année d'embauche. */
+            java.time.LocalDate hireDate
+    ) {
+        public HrEmployeeDto(Long userId, Long paysId, String contractType, String grade, String discipline,
+                             BigDecimal salaireNetRh, Boolean married, Integer childrenCount) {
+            this(userId, paysId, contractType, grade, discipline, salaireNetRh, married, childrenCount, null);
+        }
+    }
 }

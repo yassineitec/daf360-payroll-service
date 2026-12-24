@@ -144,7 +144,7 @@ public class EmployeePayrollConfigService {
                 f == null ? null : f.childrenCount());
         EngineInputs in = engineInputs(profileUserId, "net", form);
         BigDecimal gross = toWorkingCurrency(in.cfg().paysId(), req.grossSalary(), req.inputCurrency()).amount();
-        return new CalculateNetResponse(simulatorNet(in, gross));
+        return new CalculateNetResponse(simulatorNet(in, gross), in.taxMonths(), in.hireDateUsed());
     }
 
     public CalculateNetResponse calculateNet(Long profileUserId, BigDecimal grossSalary, String inputCurrency) {
@@ -170,23 +170,33 @@ public class EmployeePayrollConfigService {
     public CalculateGrossResponse calculateGross(Long profileUserId, BigDecimal netSalary, String inputCurrency,
                                                  CalculationFormValues form) {
         EngineInputs in = engineInputs(profileUserId, "brut", form);
-        PayrollSimulatorService.PayrollResult result = simulatorService.computeFromNet(
-                in.toWorking(netSalary, inputCurrency), in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount());
+        BigDecimal net = in.toWorking(netSalary, inputCurrency);
+        // Full year: the historical call (unchanged); a hire of this year: its months paid only.
+        PayrollSimulatorService.PayrollResult result = in.taxMonths() >= 12
+                ? simulatorService.computeFromNet(net, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
+                : simulatorService.computeFromNet(net, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
+                        in.taxMonths());
 
         // The gross to type in (base): without the fixed primes and meal voucher the engine adds itself.
         BigDecimal gross = in.isConverted(inputCurrency)
                 ? fxEntryService.convert(result.baseGross(), in.cfg().workingCurrency(), inputCurrency)
                 : result.baseGross();
         return new CalculateGrossResponse(
-                gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk());
+                gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk(),
+                in.taxMonths(), in.hireDateUsed());
     }
 
     /** Ce qu'il faut au moteur pour un collaborateur : sa config (formulaire, sinon enregistrée)
      *  et le jeu de paramètres actif de son pays (taux, avantages retenus, rubriques). */
     private record EngineInputs(EmployeePayrollConfigDto cfg, ParameterSet ps, List<SocialChargeRate> rates,
                                 List<BenefitCatalogue> benefits, List<PayrollRubrique> rubriques,
-                                FxEntryConversionService fx) {
+                                FxEntryConversionService fx, int taxMonths, java.time.LocalDate hireDate) {
+        /** La date d'embauche seulement quand elle a réduit la période (sinon null : année complète). */
+        java.time.LocalDate hireDateUsed() {
+            return taxMonths < 12 ? hireDate : null;
+        }
         /** Une devise de saisie absente ou « native » du pays ne déclenche aucune conversion. */
         boolean isConverted(String inputCurrency) {
             return inputCurrency != null && !fx.isNativeCurrency(cfg.paysId(), inputCurrency);
@@ -207,8 +217,21 @@ public class EmployeePayrollConfigService {
         List<BenefitCatalogue> benefits = paramSetService.loadBenefits(ps.getId()).stream()
                 .filter(b -> cfg.selectedBenefitCodes().contains(b.getBenefitCode()))
                 .toList();
+        java.time.LocalDate hireDate = hrEmployeeClient.findEmployeeByUserId(profileUserId)
+                .map(HrEmployeeClient.HrEmployeeDto::hireDate).orElse(null);
         return new EngineInputs(cfg, ps, paramSetService.loadRates(ps.getId()), benefits,
-                paramSetService.loadRubriques(ps.getId()), fxEntryService);
+                paramSetService.loadRubriques(ps.getId()), fxEntryService,
+                taxMonthsFor(hireDate, java.time.LocalDate.now()), hireDate);
+    }
+
+    /**
+     * Mois d'imposition de l'année en cours pour l'IRPP, comme le bulletin Sage : embauché cette
+     * année au mois m (février…décembre) → 13 − m mois payés ; embauché avant, en janvier, ou date
+     * inconnue/future → année complète (12).
+     */
+    static int taxMonthsFor(java.time.LocalDate hireDate, java.time.LocalDate today) {
+        if (hireDate == null || hireDate.getYear() != today.getYear() || hireDate.getMonthValue() < 2) return 12;
+        return 13 - hireDate.getMonthValue();
     }
 
     /** Config enregistrée (ou par défaut) + valeurs du formulaire : chaque valeur non nulle
@@ -437,12 +460,19 @@ public class EmployeePayrollConfigService {
 
     /** Gross (the base gross typed in, in the working currency) → net in hand, by the
      *  simulator: the inverse of {@link #calculateGross}'s computeFromNet, same defaults
-     *  (no TaxOptions → full year, default rules), same engine as the Simulateur screen. */
+     *  (default rules; tax period = months paid this year from the RH hire date, see
+     *  {@link #taxMonthsFor}), same engine as the Simulateur screen. */
     private BigDecimal simulatorNet(EngineInputs in, BigDecimal grossInWorkingCurrency) {
-        return simulatorService.computeFromGross(
-                grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
-                .netInHand();
+        // Full year: the historical call (unchanged); a hire of this year: its months paid only.
+        PayrollSimulatorService.PayrollResult r = in.taxMonths() >= 12
+                ? simulatorService.computeFromGross(
+                        grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
+                : simulatorService.computeFromGross(
+                        grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
+                        in.taxMonths());
+        return r.netInHand();
     }
 
     /**
