@@ -32,6 +32,10 @@ public final class PermissionCatalog {
     public static final String MANAGE_EMPLOYEE_CONFIG      = "PAYROLL_MANAGE_EMPLOYEE_CONFIG";
     /** Salary advances: record the payout, reconcile the monthly deductions, follow-up, rules. */
     public static final String MANAGE_SALARY_ADVANCES      = "PAYROLL_MANAGE_SALARY_ADVANCES";
+    /** Monthly payroll closing (V46): close a month, set the closing calendar. */
+    public static final String CLOSE_PERIOD                = "PAYROLL_CLOSE_PERIOD";
+    /** Reopen a closed month — reason required. */
+    public static final String REOPEN_PERIOD               = "PAYROLL_REOPEN_PERIOD";
     /**
      * Finance's decision on a salary advance. A FACT_ code (declared in FactPermissionCatalog):
      * finance is the approval hub, payroll owns the data, so payroll-service checks it.
@@ -50,7 +54,7 @@ public final class PermissionCatalog {
             RUN_ENGINE, VIEW_RESULTS, MANAGE_RUBRIQUES, MANAGE_COUNTRIES,
             IMPORT_CALIBRATION, VIEW_BUDGET_AGGREGATE,
             VIEW_EMPLOYEE_CONFIG, MANAGE_EMPLOYEE_CONFIG,
-            MANAGE_SALARY_ADVANCES
+            MANAGE_SALARY_ADVANCES, CLOSE_PERIOD, REOPEN_PERIOD
     );
 
     /** Permissions that bypass pays isolation. */
