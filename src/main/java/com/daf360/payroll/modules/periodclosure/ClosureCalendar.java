@@ -50,4 +50,26 @@ public final class ClosureCalendar {
         if (month.isAfter(YearMonth.from(today))) return false;
         return today.isAfter(target.plusDays(delayDays));
     }
+
+    // ── Input deadline (steps 2-3, §1.1) ──
+
+    /** The payroll month a calendar date belongs to for a country whose pay period starts on {@code startDay}. */
+    public static YearMonth payrollMonthOf(LocalDate d, int startDay) {
+        YearMonth ym = YearMonth.from(d);
+        return startDay > 1 && d.getDayOfMonth() >= startDay ? ym.plusMonths(1) : ym;
+    }
+
+    /** Last day inputs of the month are accepted (clamped to the month's end); null = no deadline. */
+    public static LocalDate inputDeadline(Integer day, int year, int month) {
+        if (day == null) return null;
+        YearMonth ym = YearMonth.of(year, month);
+        return ym.atDay(Math.min(day, ym.lengthOfMonth()));
+    }
+
+    /** CLOSED beats DEADLINE_PASSED beats OPEN; the deadline day itself is still open. */
+    public static String inputLock(boolean closed, LocalDate deadline, LocalDate today) {
+        if (closed) return "CLOSED";
+        if (deadline != null && today.isAfter(deadline)) return "DEADLINE_PASSED";
+        return "OPEN";
+    }
 }
