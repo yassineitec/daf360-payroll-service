@@ -86,6 +86,27 @@ public class HrPayrollInputsClient {
         }
     }
 
+    /**
+     * Requests of the pay period [from, to] still waiting on RH (absences, autorisations,
+     * pending modification requests) — for the closing checklist. Empty = RH unreachable or an
+     * older rh-service without the endpoint: the checklist shows « inconnu ».
+     */
+    public Optional<PendingCounts> pending(Long paysId, LocalDate from, LocalDate to) {
+        String url = appProperties.getHrApiBaseUrl() + "/api/hr/internal/payroll-inputs/pending?paysId="
+                + paysId + "&from=" + from + "&to=" + to;
+        try {
+            byte[] body = get(url);
+            if (body == null || body.length == 0) return Optional.empty();
+            return Optional.of(objectMapper.readValue(body, PendingCounts.class));
+        } catch (Exception ex) {
+            log.warn("HR pending requests unavailable for paysId={} {}..{}: {}", paysId, from, to, ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** Mirrors rh-service's pending-inputs answer. */
+    public record PendingCounts(int absences, int autorisations, int modifications) {}
+
     private byte[] get(String url) {
         return restClient.get()
                 .uri(url)
