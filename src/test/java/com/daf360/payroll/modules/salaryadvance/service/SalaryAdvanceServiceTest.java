@@ -52,6 +52,8 @@ class SalaryAdvanceServiceTest {
     @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
     @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
 
+    @Mock com.daf360.payroll.modules.periodclosure.PeriodInputLockService inputLock;
+
     @InjectMocks SalaryAdvanceService service;
 
     private static final Long EMPLOYEE = 100L;
@@ -316,5 +318,120 @@ class SalaryAdvanceServiceTest {
         assertThat(h.get(1).getNotes()).isEqualTo("Accordé");
         assertThat(h.get(4).getNotes()).startsWith("Retenue sur paie");
         verifyNoInteractions(historyRepo);                       // rebuilt, never written
+    }
+
+    // ── Input lock (steps 2-3 §1.3) ──────────────────────────────────────────
+
+    @org.junit.jupiter.api.AfterEach
+    void clearSecurity() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
+    private SalaryAdvanceInstallment line(long id, int seq, YearMonth period) {
+        SalaryAdvanceInstallment l = new SalaryAdvanceInstallment();
+        l.setId(id);
+        l.setSalaryAdvanceId(7L);
+        l.setSeq(seq);
+        l.setPeriod(period);
+        l.setAmount(new BigDecimal("300.000"));
+        l.setStatus(InstallmentStatus.PLANNED);
+        return l;
+    }
+
+    @Test
+    void approve_firstMonthLocked_isRefusedWithoutBuildingASchedule() {
+        when(advanceRepo.findById(7L)).thenReturn(Optional.of(advance(SalaryAdvanceStatus.PENDING_FINANCE)));
+        when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(policy()));
+        when(inputLock.isLocked(PAYS, YearMonth.now())).thenReturn(true);
+
+        assertThatThrownBy(() -> service.approve(7L, grant("600", 2), PAYROLL_USER))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Choisissez un premier mois de retenue dont la saisie est ouverte.");
+        verify(installmentRepo, never()).saveAll(any());
+    }
+
+    @Test
+    void disburse_shiftsTheScheduleToTheFirstUnlockedMonth() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvance approved = advance(SalaryAdvanceStatus.APPROVED);
+        approved.setContractStatus(ContractStatus.SIGNED);
+        List<SalaryAdvanceInstallment> schedule = List.of(line(1, 1, now), line(2, 2, now.plusMonths(1)), line(3, 3, now.plusMonths(2)));
+        when(advanceRepo.findById(7L)).thenReturn(Optional.of(approved));
+        when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(policy()));
+        when(installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(7L)).thenReturn(schedule);
+        when(inputLock.isLocked(PAYS, now)).thenReturn(true);
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.disburse(7L, new DisburseRequest("VIREMENT", null, LocalDate.now(), null), PAYROLL_USER);
+
+        assertThat(schedule.get(0).period()).isEqualTo(now.plusMonths(1));
+        assertThat(schedule.get(2).period()).isEqualTo(now.plusMonths(3));
+        assertThat(approved.getFirstDeductionMonth()).isEqualTo(now.plusMonths(1).atDay(1));
+    }
+
+    @Test
+    void disburse_withAnOpenCurrentMonth_leavesTheScheduleAlone() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvance approved = advance(SalaryAdvanceStatus.APPROVED);
+        approved.setContractStatus(ContractStatus.SIGNED);
+        List<SalaryAdvanceInstallment> schedule = List.of(line(1, 1, now));
+        when(advanceRepo.findById(7L)).thenReturn(Optional.of(approved));
+        when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(policy()));
+        when(installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(7L)).thenReturn(schedule);
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.disburse(7L, new DisburseRequest("VIREMENT", null, LocalDate.now(), null), PAYROLL_USER);
+
+        assertThat(schedule.get(0).period()).isEqualTo(now);
+        verify(installmentRepo, never()).saveAll(any());
+    }
+
+    @Test
+    void markDeducted_onALockedMonth_isRefusedAndNothingChanges() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvanceInstallment l = line(33, 1, now);
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(l));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(advance(SalaryAdvanceStatus.REPAYING)));
+        doThrow(new IllegalStateException("verrouillée")).when(inputLock).requireInputsOpen(PAYS, now, false);
+
+        assertThatThrownBy(() -> service.markDeducted(new InstallmentActionRequest(List.of(33L), null), PAYROLL_USER))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(l.getStatus()).isEqualTo(InstallmentStatus.PLANNED);
+        verify(installmentRepo, never()).saveAll(any());
+    }
+
+    @Test
+    void waive_withTheBypassPermission_passesBypassTrue() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvance repaying = advance(SalaryAdvanceStatus.REPAYING);
+        repaying.setOutstandingAmount(new BigDecimal("900.000"));
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(line(33, 1, now)));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(repaying));
+        when(installmentRepo.existsBySalaryAdvanceIdAndStatus(7L, InstallmentStatus.PLANNED)).thenReturn(true);
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.TestingAuthenticationToken(
+                        "u", "p", "PAYROLL_BYPASS_INPUT_DEADLINE"));
+
+        service.waive(new InstallmentActionRequest(List.of(33L), "Règlement solde"), PAYROLL_USER);
+
+        verify(inputLock).requireInputsOpen(PAYS, now, true);
+    }
+
+    @Test
+    void skip_appendsTheNewLineAtTheFirstUnlockedMonthAfterTheLastOne() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvanceInstallment first = line(33, 1, now);
+        SalaryAdvanceInstallment last = line(34, 2, now.plusMonths(1));
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(first));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(advance(SalaryAdvanceStatus.REPAYING)));
+        when(installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(7L)).thenReturn(List.of(first, last));
+        when(inputLock.isLocked(PAYS, now.plusMonths(2))).thenReturn(true);
+
+        service.skip(new InstallmentActionRequest(List.of(33L), "Pas ce mois"), PAYROLL_USER);
+
+        verify(installmentRepo).save(argThat((SalaryAdvanceInstallment l) ->
+                l.getStatus() == InstallmentStatus.PLANNED && l.period().equals(now.plusMonths(3)) && l.getSeq() == 3));
+        verify(inputLock).requireInputsOpen(PAYS, now, false);
     }
 }
