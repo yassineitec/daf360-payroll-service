@@ -4,9 +4,16 @@ import com.daf360.payroll.modules.employeeconfig.dto.CreateEmployeePayrollBonusR
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollBonusDto;
 import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollBonus;
 import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollBonusRepository;
+import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfigRepository;
+import com.daf360.payroll.modules.periodclosure.PeriodInputLockService;
+import com.daf360.payroll.modules.ref.entity.UsersRef;
+import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
+import com.daf360.payroll.security.PaysScopeGuard;
+import com.daf360.payroll.security.PermissionCatalog;
 import org.springframework.stereotype.Service;
 
 import java.time.OffsetDateTime;
+import java.time.YearMonth;
 import java.util.List;
 
 /**
@@ -20,8 +27,32 @@ public class EmployeePayrollBonusService {
 
     private final EmployeePayrollBonusRepository repo;
 
-    public EmployeePayrollBonusService(EmployeePayrollBonusRepository repo) {
+    private final EmployeePayrollConfigRepository configRepo;
+    private final UsersRefRepository usersRepo;
+    private final PeriodInputLockService inputLock;
+
+    public EmployeePayrollBonusService(EmployeePayrollBonusRepository repo,
+                                       EmployeePayrollConfigRepository configRepo,
+                                       UsersRefRepository usersRepo,
+                                       PeriodInputLockService inputLock) {
         this.repo = repo;
+        this.configRepo = configRepo;
+        this.usersRepo = usersRepo;
+        this.inputLock = inputLock;
+    }
+
+    /** Input-deadline guard (steps 2-3 §1.3): the bonus month must still accept inputs. */
+    private void requireMonthOpen(Long profileUserId, Integer month, Integer year) {
+        if (month == null || year == null) return;
+        inputLock.requireInputsOpen(paysOf(profileUserId), YearMonth.of(year, month),
+                PaysScopeGuard.hasAuthority(PermissionCatalog.BYPASS_INPUT_DEADLINE));
+    }
+
+    /** The employee's payroll-config country, else the HR user's. */
+    private Long paysOf(Long profileUserId) {
+        return configRepo.findByProfileUserId(profileUserId)
+                .map(c -> c.getPaysId())
+                .orElseGet(() -> usersRepo.findById(profileUserId).map(UsersRef::getPaysId).orElse(null));
     }
 
     public List<EmployeePayrollBonusDto> list(Long profileUserId) {
@@ -31,6 +62,7 @@ public class EmployeePayrollBonusService {
     }
 
     public EmployeePayrollBonusDto create(Long profileUserId, CreateEmployeePayrollBonusRequest req, Long createdBy) {
+        requireMonthOpen(profileUserId, req.periodMonth(), req.periodYear());
         EmployeePayrollBonus entity = new EmployeePayrollBonus();
         entity.setProfileUserId(profileUserId);
         entity.setAmount(req.amount());
@@ -48,6 +80,7 @@ public class EmployeePayrollBonusService {
         EmployeePayrollBonus bonus = repo.findById(bonusId)
                 .filter(b -> b.getProfileUserId().equals(profileUserId))
                 .orElseThrow(() -> new java.util.NoSuchElementException("Prime introuvable : " + bonusId));
+        requireMonthOpen(profileUserId, bonus.getPeriodMonth(), bonus.getPeriodYear());
         repo.deleteById(bonus.getId());
     }
 
