@@ -61,6 +61,13 @@ public interface PayrollResultRepository extends JpaRepository<PayrollResult, Lo
          + "WHERE r.paysId = :paysId AND r.periodYear = :year GROUP BY r.periodMonth")
     List<Object[]> countEmployeesByMonth(@Param("paysId") Long paysId, @Param("year") int year);
 
+    /** Projection (no full rows) of a month's results, for the closing checklist. */
+    @Query("SELECT new com.daf360.payroll.modules.payroll.repository.PayrollResultStamp("
+         + "r.employeeId, r.convergenceOk, r.calculatedAt, r.id) FROM PayrollResult r "
+         + "WHERE r.paysId = :paysId AND r.periodYear = :year AND r.periodMonth = :month")
+    List<PayrollResultStamp> findStampsByPeriod(@Param("paysId") Long paysId, @Param("year") int year,
+                                                @Param("month") int month);
+
     /**
      * Le DERNIER calcul de chaque collaborateur parmi {@code rows} (même période). Chaque
      * lancement insère un nouveau résultat (l'enregistrement est immuable) : relancer un mois

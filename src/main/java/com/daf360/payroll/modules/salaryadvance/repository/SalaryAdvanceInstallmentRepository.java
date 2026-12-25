@@ -51,4 +51,18 @@ public interface SalaryAdvanceInstallmentRepository extends JpaRepository<Salary
     List<Object[]> findWithheldFromPay(@Param("userId") Long userId,
                                        @Param("year") int year,
                                        @Param("month") int month);
+
+    /** PLANNED instalments of a payroll month, one country — the closing checklist. */
+    @Query("""
+            SELECT i FROM SalaryAdvanceInstallment i, SalaryAdvance a
+            WHERE a.id = i.salaryAdvanceId
+              AND a.paysId = :paysId
+              AND i.periodYear = :year AND i.periodMonth = :month
+              AND i.status = com.daf360.payroll.modules.salaryadvance.entity.InstallmentStatus.PLANNED
+              AND a.status = com.daf360.payroll.modules.salaryadvance.entity.SalaryAdvanceStatus.REPAYING
+            ORDER BY a.profileUserId, i.seq
+            """)
+    List<SalaryAdvanceInstallment> findPlannedFor(@Param("paysId") Long paysId,
+                                                  @Param("year") int year,
+                                                  @Param("month") int month);
 }

@@ -106,6 +106,15 @@ app:
   internal-api-key: ${INTERNAL_API_KEY:daf360-internal-change-me}
   mail-enabled: ${MAIL_ENABLED:false}
   mail-from: ${MAIL_FROM:noreply@daf360.com}
+  # Monthly payroll closing (V46): nightly automatic close of the months that are due.
+  period-closure:
+    auto-enabled: ${PAYROLL_PERIOD_AUTO_CLOSE:true}
+    cron: ${PAYROLL_PERIOD_AUTO_CLOSE_CRON:0 0 1 * * *}
+    zone: ${PAYROLL_PERIOD_ZONE:Africa/Tunis}
+    # Closing reminders (J-5, J-2, J) to the holders of PAYROLL_CLOSE_PERIOD, through RH notifications.
+    reminders-enabled: ${PAYROLL_PERIOD_REMINDERS_ENABLED:true}
+    reminder-cron: ${PAYROLL_PERIOD_REMINDER_CRON:0 0 7 * * *}
+    reminder-days: ${PAYROLL_PERIOD_REMINDER_DAYS:5,2,0}
   # FX rates per paysId (key = paysId as string). 1 local unit → EUR / USD / CHF
   # Tunisia (179) ARX default is EUR (not TND): 1 EUR = 1.000 EUR, 1.090 USD, 1.055 CHF
   # Egypt   (53)  ARX default is USD (not EGP): 1 USD = 0.917 EUR, 1.000 USD, 0.968 CHF

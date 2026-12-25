@@ -62,6 +62,14 @@ public class PayrollOrchestrator {
     /** Null only in unit tests built with the short constructor: no variable elements then. */
     private final PayrollVariableInputsService variableInputsService;
 
+    /** Monthly closing (V46): a CLOSED month refuses the run. Null in unit tests built without it. */
+    private com.daf360.payroll.modules.periodclosure.PeriodClosureService periodLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPeriodLock(com.daf360.payroll.modules.periodclosure.PeriodClosureService periodLock) {
+        this.periodLock = periodLock;
+    }
+
     public PayrollOrchestrator(ContextLoader contextLoader,
                                 SequenceValidator sequenceValidator,
                                 CalculationDispatcher dispatcher,
@@ -121,6 +129,9 @@ public class PayrollOrchestrator {
      */
     @Transactional
     public RunPayrollResponse run(RunPayrollRequest request) {
+        if (periodLock != null) {
+            periodLock.requireOpenForRun(request.getPaysId(), request.getPeriodYear(), request.getPeriodMonth());
+        }
         Computation c = compute(request, null, true);
 
         // 5. Persist result — all fields set before the single INSERT; no UPDATE follows
@@ -131,6 +142,10 @@ public class PayrollOrchestrator {
             c.iterationsOrNull()
         );
         toSave.setVariableInputsJson(persister.toJson(c.variableInputs()));
+        // Re-check: a close committed during compute() must still block the insert.
+        if (periodLock != null) {
+            periodLock.requireOpenForRun(request.getPaysId(), request.getPeriodYear(), request.getPeriodMonth());
+        }
         PayrollResult saved = persister.save(toSave);
 
         // 7. Persist forex snapshots — fire-and-forget; don't fail the run if forex fails

@@ -11,7 +11,10 @@ import com.daf360.payroll.modules.salaryadvance.client.HrAdvanceClient.ScheduleL
 import com.daf360.payroll.modules.salaryadvance.dto.SalaryAdvanceDtos.*;
 import com.daf360.payroll.modules.salaryadvance.entity.*;
 import com.daf360.payroll.modules.salaryadvance.repository.*;
+import com.daf360.payroll.modules.periodclosure.PeriodInputLockService;
 import com.daf360.payroll.security.PaysScopeContext;
+import com.daf360.payroll.security.PaysScopeGuard;
+import com.daf360.payroll.security.PermissionCatalog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -22,6 +25,7 @@ import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
@@ -84,6 +88,9 @@ public class SalaryAdvanceService {
     private final com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
     /** Net salary of the employee, for the 40 % ceiling on monthly deductions. */
     private final EmployeePayrollConfigRepository configRepo;
+    /** Input-deadline / closed-month lock of the payroll month (steps 2-3 §1). */
+    private final PeriodInputLockService inputLock;
+    private final Clock clock;
 
     public SalaryAdvanceService(SalaryAdvanceRepository advanceRepo,
                                 SalaryAdvanceInstallmentRepository installmentRepo,
@@ -94,8 +101,12 @@ public class SalaryAdvanceService {
                                 HrAdvanceClient hr,
                                 com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory,
                                 com.daf360.payroll.modules.confighistory.ConfigHistoryService configHistoryReader,
-                                EmployeePayrollConfigRepository configRepo) {
+                                EmployeePayrollConfigRepository configRepo,
+                                PeriodInputLockService inputLock,
+                                Clock clock) {
         this.configRepo = configRepo;
+        this.inputLock = inputLock;
+        this.clock = clock;
         this.configHistory = configHistory;
         this.configHistoryReader = configHistoryReader;
         this.advanceRepo = advanceRepo;
@@ -126,7 +137,7 @@ public class SalaryAdvanceService {
         SalaryAdvancePolicy policy = ev.policy();
         BigDecimal amount = req.amount().setScale(3, RoundingMode.HALF_UP);
         int installments = req.installments();
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock);
 
         if (installments > policy.getMaxInstallments()) {
             throw new IllegalArgumentException("Durée de remboursement hors limite (1 à " + policy.getMaxInstallments() + " mois)");
@@ -252,12 +263,15 @@ public class SalaryAdvanceService {
                     + " : la demande doit d'abord être validée au-dessus du seuil");
         }
         YearMonth first = parseMonth(req.firstDeductionMonth());
-        YearMonth now = YearMonth.now();
+        YearMonth now = YearMonth.now(clock);
         if (first.isBefore(now)) {
             throw new IllegalArgumentException("Le début du prélèvement ne peut pas être antérieur à " + monthLabel(now));
         }
         if (first.isBefore(YearMonth.from(req.effectiveDate()))) {
             throw new IllegalArgumentException("Le prélèvement ne peut pas commencer avant le mois de la date d'effet");
+        }
+        if (inputLock.isLocked(a.getPaysId(), first)) {
+            throw new IllegalArgumentException("Choisissez un premier mois de retenue dont la saisie est ouverte.");
         }
         // Même plafond (% du net du pays) qu'à la demande, avec les montants et mois accordés.
         checkDeductionLimit(a.getProfileUserId(), a.getId(),
@@ -430,7 +444,8 @@ public class SalaryAdvanceService {
             throw new IllegalArgumentException("Mode de paiement inconnu : " + req.method());
         }
 
-        YearMonth now = YearMonth.from(LocalDate.now());
+        // Late payouts shift to the first month still open for input, not blindly the current one.
+        YearMonth now = firstOpenMonth(a.getPaysId(), YearMonth.now(clock));
         List<SalaryAdvanceInstallment> schedule = installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(a.getId());
         String shifted = null;
         if (schedule.isEmpty()) {
@@ -553,6 +568,7 @@ public class SalaryAdvanceService {
         requireReason(req.notes());
         List<SalaryAdvanceInstallment> lines = loadPlanned(req.installmentIds());
         Map<Long, SalaryAdvance> advances = advancesFor(lines, callerId);
+        requireMonthsOpen(lines, advances);
 
         for (SalaryAdvanceInstallment line : lines) {
             stamp(line, InstallmentStatus.SKIPPED, callerId, req.notes().trim());
@@ -560,7 +576,8 @@ public class SalaryAdvanceService {
 
             List<SalaryAdvanceInstallment> schedule = installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(line.getSalaryAdvanceId());
             SalaryAdvanceInstallment last = schedule.get(schedule.size() - 1);
-            YearMonth next = last.period().plusMonths(1);
+            SalaryAdvance owner = advances.get(line.getSalaryAdvanceId());
+            YearMonth next = firstOpenMonth(owner.getPaysId(), last.period().plusMonths(1));
             SalaryAdvanceInstallment moved = new SalaryAdvanceInstallment();
             moved.setSalaryAdvanceId(line.getSalaryAdvanceId());
             moved.setSeq(last.getSeq() + 1);
@@ -804,6 +821,10 @@ public class SalaryAdvanceService {
         if (reasonRequired) requireReason(req.notes());
         List<SalaryAdvanceInstallment> lines = loadPlanned(req.installmentIds());
         Map<Long, SalaryAdvance> advances = advancesFor(lines, callerId);
+        // markDeducted only records what payroll already took: it stays possible after the
+        // input deadline, but never on a closed month. skip/waive edit inputs: full guard.
+        if (target == InstallmentStatus.DEDUCTED) requireMonthsNotClosed(lines, advances);
+        else requireMonthsOpen(lines, advances);
 
         Map<Long, List<SalaryAdvanceInstallment>> byAdvance = lines.stream().collect(
                 Collectors.groupingBy(SalaryAdvanceInstallment::getSalaryAdvanceId, LinkedHashMap::new, Collectors.toList()));
@@ -833,6 +854,33 @@ public class SalaryAdvanceService {
             }
         }
         return lines.size();
+    }
+
+    /**
+     * Acting on an instalment edits the payroll inputs of its month: refused when the month is
+     * closed or past its input deadline (the bypass permission only forgives the deadline).
+     */
+    private void requireMonthsOpen(List<SalaryAdvanceInstallment> lines, Map<Long, SalaryAdvance> advances) {
+        boolean bypass = PaysScopeGuard.canBypassInputDeadline();
+        for (SalaryAdvanceInstallment line : lines) {
+            SalaryAdvance a = advances.get(line.getSalaryAdvanceId());
+            inputLock.requireInputsOpen(a.getPaysId(), line.period(), bypass);
+        }
+    }
+
+    /** Recording a deduction is refused on a closed month only (the deadline does not apply). */
+    private void requireMonthsNotClosed(List<SalaryAdvanceInstallment> lines, Map<Long, SalaryAdvance> advances) {
+        for (SalaryAdvanceInstallment line : lines) {
+            SalaryAdvance a = advances.get(line.getSalaryAdvanceId());
+            inputLock.requireNotClosed(a.getPaysId(), line.period());
+        }
+    }
+
+    /** {@code from}, or the next month after it whose inputs are still open (bounded search). */
+    private YearMonth firstOpenMonth(Long paysId, YearMonth from) {
+        YearMonth m = from;
+        for (int i = 0; i < 36 && inputLock.isLocked(paysId, m); i++) m = m.plusMonths(1);
+        return m;
     }
 
     private static void stamp(SalaryAdvanceInstallment line, InstallmentStatus status, Long callerId, String notes) {
