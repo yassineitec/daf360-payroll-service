@@ -98,7 +98,7 @@ Ajout de `PAYROLL_CLOSE_PERIOD` et `PAYROLL_REOPEN_PERIOD` au `PermissionCatalog
 
 | Méthode | Route | Permission |
 |---|---|---|
-| GET | `/api/payroll/period-closures?paysId={id}&year={yyyy}` | `VIEW_RESULTS`, `RUN_ENGINE` ou `PAYROLL_CLOSE_PERIOD` |
+| GET | `/api/payroll/period-closures?paysId={id}&year={yyyy}` | `VIEW_RESULTS`, `RUN_ENGINE`, `PAYROLL_CLOSE_PERIOD` ou `PAYROLL_REOPEN_PERIOD` |
 | POST | `/api/payroll/period-closures/{paysId}/{year}/{month}/close` corps `{ "confirmNoResults": bool }` | `PAYROLL_CLOSE_PERIOD` |
 | POST | `/api/payroll/period-closures/{paysId}/{year}/{month}/reopen` corps `{ "reason": string }` | `PAYROLL_REOPEN_PERIOD` |
 | PUT | `/api/payroll/period-closures/{paysId}/{year}/{month}/closing-date` corps `{ "date": "yyyy-MM-dd" \| null }` | `PAYROLL_CLOSE_PERIOD` |
@@ -106,7 +106,7 @@ Ajout de `PAYROLL_CLOSE_PERIOD` et `PAYROLL_REOPEN_PERIOD` au `PermissionCatalog
 
 Le GET de liste renvoie 12 éléments (janvier à décembre) : `month`, `targetDate`, `targetDateSource` (`OVERRIDE` / `RULE` / `NONE`), `autoCloseDate`, `status`, `state`, `closedAt`, `closedBy`, `closedByName` (résolu comme ailleurs dans la Paie), `closedAuto`, `autoCloseSuspended`, `resultCount`.
 
-Les champs `closingDay` et `autoCloseDelayDays` sont ajoutés au DTO des réglages « Absences et période de paie » (`PayrollLeaveSettingsService`) et enregistrés par `PUT /api/payroll/admin/leave-settings/{paysId}/closing` (permission `PAYROLL_CLOSE_PERIOD`), avec les mêmes contrôles que les CHECK. Un délai sans jour de clôture est refusé (400) : il n'aurait aucune date de départ.
+Les champs `closingDay` et `autoCloseDelayDays` sont ajoutés au DTO des réglages « Absences et période de paie » (`PayrollLeaveSettingsService`) et enregistrés par `PUT /api/payroll/admin/leave-settings/{paysId}/closing` (permission `PAYROLL_CLOSE_PERIOD`, qui donne aussi la lecture des réglages), avec les mêmes contrôles que les CHECK. Un délai sans jour de clôture est refusé (400) : il n'aurait aucune date de départ.
 
 Le scope pays suit les règles déjà appliquées par les contrôleurs Paie (un utilisateur ne voit et n'agit que sur les pays autorisés).
 
