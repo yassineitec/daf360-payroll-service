@@ -26,7 +26,8 @@ class PeriodClosureControllerSecurityTest {
     }
 
     @Test void readsAcceptViewersRunnersAndClosers() {
-        assertThat(rule("year")).contains("PAYROLL_VIEW_RESULTS", "PAYROLL_RUN_ENGINE", "PAYROLL_CLOSE_PERIOD");
+        assertThat(rule("year")).contains("PAYROLL_VIEW_RESULTS", "PAYROLL_RUN_ENGINE", "PAYROLL_CLOSE_PERIOD",
+                "PAYROLL_REOPEN_PERIOD");
         assertThat(rule("events")).isEqualTo(rule("year"));
     }
 }

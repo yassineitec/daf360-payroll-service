@@ -28,6 +28,26 @@ class PayrollOrchestratorPeriodLockTest {
                 .hasMessageContaining("clôturé");
     }
 
+    @Test
+    void dryRunNeverConsultsTheLock() throws Exception {
+        PayrollOrchestrator orchestrator = mockConstructed();
+        PeriodClosureService lock = mock(PeriodClosureService.class);
+        orchestrator.setPeriodLock(lock);
+
+        RunPayrollRequest req = new RunPayrollRequest();
+        req.setEmployeeId(1L);
+        req.setPaysId(179L);
+        req.setPeriodYear(2026);
+        req.setPeriodMonth(10);
+
+        try {
+            orchestrator.dryRun(req);
+        } catch (Exception e) {
+            // bare mocks may fail later in compute(); the only thing that matters is the lock
+        }
+        verify(lock, never()).requireOpenForRun(anyLong(), anyInt(), anyInt());
+    }
+
     /** Every collaborator is a bare mock: the lock must fire before any of them is used.
      *  Built through the shortest public constructor so this test does not depend on its
      *  exact parameter list. */

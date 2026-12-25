@@ -1,6 +1,7 @@
 package com.daf360.payroll.modules.payroll.leavesettings;
 
 import com.daf360.payroll.modules.ref.service.UserContextService;
+import com.daf360.payroll.security.PaysScopeGuard;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -13,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 public class PayrollLeaveSettingsController {
 
     private static final String READ  = "hasAnyAuthority('PAYROLL_VIEW_PARAMSET','PAYROLL_MANAGE_RUBRIQUES',"
-            + "'PAYROLL_APPROVE_PARAMSET','PAYROLL_SUPER_ADMIN')";
+            + "'PAYROLL_APPROVE_PARAMSET','PAYROLL_CLOSE_PERIOD','PAYROLL_SUPER_ADMIN')";
     private static final String WRITE = "hasAnyAuthority('PAYROLL_MANAGE_RUBRIQUES','PAYROLL_APPROVE_PARAMSET',"
             + "'PAYROLL_SUPER_ADMIN')";
 
@@ -21,10 +22,13 @@ public class PayrollLeaveSettingsController {
 
     private final PayrollLeaveSettingsService service;
     private final UserContextService userContext;
+    private final PaysScopeGuard scope;
 
-    public PayrollLeaveSettingsController(PayrollLeaveSettingsService service, UserContextService userContext) {
+    public PayrollLeaveSettingsController(PayrollLeaveSettingsService service, UserContextService userContext,
+                                          PaysScopeGuard scope) {
         this.service = service;
         this.userContext = userContext;
+        this.scope = scope;
     }
 
     @GetMapping("/{paysId}")
@@ -49,6 +53,7 @@ public class PayrollLeaveSettingsController {
     @PutMapping("/{paysId}/closing")
     @PreAuthorize(CLOSING)
     public PayrollLeaveSettingsService.SettingsView saveClosing(@PathVariable Long paysId, @RequestBody ClosingRequest body) {
+        scope.requireInScope(paysId);
         return service.saveClosing(paysId, body.closingDay(), body.autoCloseDelayDays(), userContext.currentUserId());
     }
 

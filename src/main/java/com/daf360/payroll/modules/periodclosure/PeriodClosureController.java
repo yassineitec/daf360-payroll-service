@@ -19,7 +19,7 @@ import java.util.List;
 public class PeriodClosureController {
 
     static final String READ = "hasAnyAuthority('PAYROLL_VIEW_RESULTS','PAYROLL_RUN_ENGINE',"
-            + "'PAYROLL_CLOSE_PERIOD','PAYROLL_SUPER_ADMIN')";
+            + "'PAYROLL_CLOSE_PERIOD','PAYROLL_REOPEN_PERIOD','PAYROLL_SUPER_ADMIN')";
     static final String CLOSE = "hasAnyAuthority('PAYROLL_CLOSE_PERIOD','PAYROLL_SUPER_ADMIN')";
     static final String REOPEN = "hasAnyAuthority('PAYROLL_REOPEN_PERIOD','PAYROLL_SUPER_ADMIN')";
 

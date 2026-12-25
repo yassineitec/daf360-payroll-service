@@ -167,7 +167,6 @@ public class PayrollLeaveSettingsService {
 
     // ── Types ───────────────────────────────────────────────────────────────────────────────
 
-    /** From / to inclusive; endDay null = calendar month. */
     /** Monthly closing rule (V46): target day and auto-close delay; both may be blank. */
     @Transactional
     public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays, Long caller) {
@@ -194,6 +193,7 @@ public class PayrollLeaveSettingsService {
         return view(paysId);
     }
 
+    /** From / to inclusive; endDay null = calendar month. */
     public record PayPeriod(LocalDate from, LocalDate to, int startDay, Integer endDay) {
         public boolean calendarMonth() { return startDay <= 1; }
     }

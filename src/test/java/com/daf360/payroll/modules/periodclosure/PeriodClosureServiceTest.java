@@ -7,6 +7,7 @@ import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.*;
 import java.util.*;
@@ -31,6 +32,11 @@ class PeriodClosureServiceTest {
     void setUp() {
         service = new PeriodClosureService(closures, events, settings, results, users, clock);
         when(closures.save(any())).thenAnswer(inv -> {
+            PayrollPeriodClosure c = inv.getArgument(0);
+            if (c.getId() == null) c.setId(42L);
+            return c;
+        });
+        when(closures.saveAndFlush(any())).thenAnswer(inv -> {
             PayrollPeriodClosure c = inv.getArgument(0);
             if (c.getId() == null) c.setId(42L);
             return c;
@@ -182,12 +188,63 @@ class PeriodClosureServiceTest {
         assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
         verify(events, never()).save(any());
     }
-    @Test void autoCloseSkipsSuspendedAndUncalculatedMonths() {
+    @Test void autoCloseSkipsSuspendedMonths() {
         resultsFor(2026, 11, 4);
         stored(11, "OPEN", true);
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
             .thenReturn(Optional.empty());
         assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
         verify(closures, never()).autoCloseIfOpen(any(), any());
+    }
+    @Test void autoCloseSkipsUncalculatedMonths() {
+        // November is due (target 25/11 + 5 days) and not suspended, but has no payroll result.
+        when(results.countEmployeesByMonth(PAYS, 2026)).thenReturn(List.of());
+        stored(11, "OPEN", false);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
+            .thenReturn(Optional.empty());
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        verify(closures, never()).autoCloseIfOpen(any(), any());
+    }
+    @Test void autoCloseCarriesOnWithTheRowCreatedByTheWinnerOfARace() {
+        resultsFor(2026, 11, 4);
+        PayrollPeriodClosure winner = new PayrollPeriodClosure();
+        winner.setId(99L); winner.setPaysId(PAYS); winner.setPeriodYear(2026); winner.setPeriodMonth(11);
+        winner.setStatus("OPEN");
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), anyInt()))
+            .thenReturn(Optional.empty())          // first read: no row yet
+            .thenReturn(Optional.of(winner));      // re-read after the unique violation
+        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        when(closures.autoCloseIfOpen(eq(99L), any())).thenReturn(1);
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEqualTo(1);
+    }
+
+    // ── review fixes ──
+    @Test void closeTurnsAUniqueViolationOnANewRowInto409() {
+        resultsFor(2026, 11, 3);
+        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        assertThatThrownBy(() -> service.close(PAYS, 2026, 11, false, 10L))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("rechargez la page");
+    }
+    @Test void setClosingDateTurnsAUniqueViolationInto409() {
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 12)).thenReturn(Optional.empty());
+        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        assertThatThrownBy(() -> service.setClosingDate(PAYS, 2026, 12, LocalDate.of(2026, 12, 18), 10L))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("rechargez la page");
+    }
+    @Test void unchangedClosingDateWritesNothing() {
+        PayrollPeriodClosure c = stored(12, "OPEN", false);
+        c.setClosingDateOverride(LocalDate.of(2026, 12, 18));
+        var view = service.setClosingDate(PAYS, 2026, 12, LocalDate.of(2026, 12, 18), 10L);
+        assertThat(view.targetDate()).isEqualTo(LocalDate.of(2026, 12, 18));
+        verify(closures, never()).save(any());
+        verify(closures, never()).saveAndFlush(any());
+        verify(events, never()).save(any());
+    }
+    @Test void eventsAreStampedFromTheInjectedClock() {
+        resultsFor(2026, 11, 3);
+        service.close(PAYS, 2026, 11, false, 10L);
+        ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
+        verify(events).save(cap.capture());
+        assertThat(cap.getValue().getCreatedAt().toInstant()).isEqualTo(Instant.parse("2026-12-01T09:00:00Z"));
     }
 }

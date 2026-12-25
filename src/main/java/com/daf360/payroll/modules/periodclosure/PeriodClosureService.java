@@ -5,6 +5,7 @@ import com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSettingRepo
 import com.daf360.payroll.modules.payroll.repository.PayrollResultRepository;
 import com.daf360.payroll.modules.ref.entity.UsersRef;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -113,8 +114,8 @@ public class PeriodClosureService {
         c.setClosedBy(caller);
         c.setClosedAuto(false);
         c.setAutoCloseSuspended(false);
-        c = closures.save(c);
-        events.save(PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.CLOSED, caller));
+        c = saveClosure(c);
+        saveEvent(PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.CLOSED, caller));
         return view(year, month, c, rule(paysId), count, today);
     }
 
@@ -136,10 +137,10 @@ public class PeriodClosureService {
         c.setClosedBy(null);
         c.setClosedAuto(false);
         c.setAutoCloseSuspended(true);
-        c = closures.save(c);
+        c = saveClosure(c);
         PayrollPeriodClosureEvent e = PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.REOPENED, caller);
         e.setReason(r);
-        events.save(e);
+        saveEvent(e);
         return view(year, month, c, rule(paysId), resultCounts(paysId, year).getOrDefault(month, 0L),
                 LocalDate.now(clock));
     }
@@ -153,14 +154,19 @@ public class PeriodClosureService {
             throw new IllegalArgumentException("La date d'un mois clôturé ne peut pas être modifiée.");
         }
         Rule rule = rule(paysId);
+        if (Objects.equals(c.getClosingDateOverride(), date)) {
+            // Nothing changes: no write, no event.
+            return view(year, month, c.getId() != null ? c : null, rule,
+                    resultCounts(paysId, year).getOrDefault(month, 0L), LocalDate.now(clock));
+        }
         LocalDate before = ClosureCalendar.targetDate(rule.closingDay(), c.getClosingDateOverride(), year, month);
         c.setClosingDateOverride(date);
-        c = closures.save(c);
+        c = saveClosure(c);
         LocalDate after = ClosureCalendar.targetDate(rule.closingDay(), date, year, month);
         PayrollPeriodClosureEvent e = PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.DATE_CHANGED, caller);
         e.setOldDate(before);
         e.setNewDate(after);
-        events.save(e);
+        saveEvent(e);
         return view(year, month, c, rule, resultCounts(paysId, year).getOrDefault(month, 0L), LocalDate.now(clock));
     }
 
@@ -185,9 +191,22 @@ public class PeriodClosureService {
             if (!ClosureCalendar.autoCloseDue(isClosed, target, rule.autoCloseDelayDays(), suspended, count, ym, today)) {
                 continue;
             }
-            PayrollPeriodClosure c = row.orElseGet(() -> closures.save(newRow(paysId, ym.getYear(), ym.getMonthValue())));
+            PayrollPeriodClosure c;
+            if (row.isPresent()) {
+                c = row.get();
+            } else {
+                try {
+                    c = closures.saveAndFlush(newRow(paysId, ym.getYear(), ym.getMonthValue()));
+                } catch (DataIntegrityViolationException race) {
+                    // Someone created the row meanwhile: carry on with theirs.
+                    Optional<PayrollPeriodClosure> again = closures.findByPaysIdAndPeriodYearAndPeriodMonth(
+                            paysId, ym.getYear(), ym.getMonthValue());
+                    if (again.isEmpty()) continue;
+                    c = again.get();
+                }
+            }
             if (closures.autoCloseIfOpen(c.getId(), OffsetDateTime.now(clock)) == 1) {
-                events.save(PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.AUTO_CLOSED, null));
+                saveEvent(PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.AUTO_CLOSED, null));
                 closed++;
             }
         }
@@ -230,6 +249,21 @@ public class PeriodClosureService {
     private PayrollPeriodClosure findOrNew(Long paysId, int year, int month) {
         return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
                 .orElseGet(() -> newRow(paysId, year, month));
+    }
+
+    /** New rows are flushed so a unique-constraint race surfaces here and becomes a 409. */
+    private PayrollPeriodClosure saveClosure(PayrollPeriodClosure c) {
+        if (c.getId() != null) return closures.save(c);
+        try {
+            return closures.saveAndFlush(c);
+        } catch (DataIntegrityViolationException race) {
+            throw new IllegalStateException("Ce mois vient d'être modifié par quelqu'un d'autre — rechargez la page.");
+        }
+    }
+
+    private void saveEvent(PayrollPeriodClosureEvent e) {
+        e.setCreatedAt(OffsetDateTime.now(clock));
+        events.save(e);
     }
 
     private static PayrollPeriodClosure newRow(Long paysId, int year, int month) {

@@ -142,6 +142,10 @@ public class PayrollOrchestrator {
             c.iterationsOrNull()
         );
         toSave.setVariableInputsJson(persister.toJson(c.variableInputs()));
+        // Re-check: a close committed during compute() must still block the insert.
+        if (periodLock != null) {
+            periodLock.requireOpenForRun(request.getPaysId(), request.getPeriodYear(), request.getPeriodMonth());
+        }
         PayrollResult saved = persister.save(toSave);
 
         // 7. Persist forex snapshots — fire-and-forget; don't fail the run if forex fails
