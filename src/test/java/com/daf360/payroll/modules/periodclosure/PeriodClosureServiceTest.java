@@ -175,8 +175,11 @@ class PeriodClosureServiceTest {
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
             .thenReturn(Optional.empty());
         when(closures.autoCloseIfOpen(eq(7L), any())).thenReturn(1);
-        int closed = service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1));
-        assertThat(closed).isEqualTo(1);
+        var closed = service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1));
+        assertThat(closed).hasSize(1);
+        assertThat(closed.get(0).month()).isEqualTo(YearMonth.of(2026, 11));
+        assertThat(closed.get(0).closureId()).isEqualTo(7L);
+        assertThat(closed.get(0).closedAt()).isNotNull();
         assertThat(lastEventType()).isEqualTo("AUTO_CLOSED");
     }
     @Test void autoCloseWritesNoEventWhenSomeoneWasFaster() {
@@ -185,7 +188,7 @@ class PeriodClosureServiceTest {
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
             .thenReturn(Optional.empty());
         when(closures.autoCloseIfOpen(eq(7L), any())).thenReturn(0);
-        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEmpty();
         verify(events, never()).save(any());
     }
     @Test void autoCloseSkipsSuspendedMonths() {
@@ -193,7 +196,7 @@ class PeriodClosureServiceTest {
         stored(11, "OPEN", true);
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
             .thenReturn(Optional.empty());
-        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEmpty();
         verify(closures, never()).autoCloseIfOpen(any(), any());
     }
     @Test void autoCloseSkipsUncalculatedMonths() {
@@ -202,7 +205,7 @@ class PeriodClosureServiceTest {
         stored(11, "OPEN", false);
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), intThat(m -> m != 11)))
             .thenReturn(Optional.empty());
-        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isZero();
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEmpty();
         verify(closures, never()).autoCloseIfOpen(any(), any());
     }
     @Test void autoCloseCarriesOnWithTheRowCreatedByTheWinnerOfARace() {
@@ -215,7 +218,7 @@ class PeriodClosureServiceTest {
             .thenReturn(Optional.of(winner));      // re-read after the unique violation
         doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
         when(closures.autoCloseIfOpen(eq(99L), any())).thenReturn(1);
-        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEqualTo(1);
+        assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).hasSize(1);
     }
 
     // ── ensureClosureId (reminders) ──

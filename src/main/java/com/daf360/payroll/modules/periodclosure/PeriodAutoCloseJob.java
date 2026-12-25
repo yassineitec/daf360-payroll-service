@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.Map;
 
 /**
  * Nightly automatic close (spec §5): for every country with an auto-close delay, closes the
@@ -20,13 +22,22 @@ import java.time.LocalDate;
 @ConditionalOnProperty(name = "app.period-closure.auto-enabled", havingValue = "true", matchIfMissing = true)
 public class PeriodAutoCloseJob {
 
+    static final String EVENT = "PAYROLL_PERIOD_AUTO_CLOSED";
+    private static final DateTimeFormatter CLOSED_AT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
     private final PayrollPeriodSettingRepository settings;
     private final PeriodClosureService service;
+    private final PeriodNotificationClient notifications;
+    private final PayrollPeriodNotificationRepository ledger;
     private final Clock clock;
 
-    public PeriodAutoCloseJob(PayrollPeriodSettingRepository settings, PeriodClosureService service, Clock clock) {
+    public PeriodAutoCloseJob(PayrollPeriodSettingRepository settings, PeriodClosureService service,
+                              PeriodNotificationClient notifications, PayrollPeriodNotificationRepository ledger,
+                              Clock clock) {
         this.settings = settings;
         this.service = service;
+        this.notifications = notifications;
+        this.ledger = ledger;
         this.clock = clock;
     }
 
@@ -43,11 +54,29 @@ public class PeriodAutoCloseJob {
         for (PayrollPeriodSetting s : settings.findAll()) {
             if (s.getAutoCloseDelayDays() == null) continue;
             try {
-                closed += service.autoClosePays(s.getPaysId(), today);
+                for (PeriodClosureService.AutoClosed c : service.autoClosePays(s.getPaysId(), today)) {
+                    closed++;
+                    // After the service's transaction has committed: a failed notice never undoes a close.
+                    notifyClosed(c, today);
+                }
             } catch (RuntimeException e) {
                 log.warn("Clôture automatique impossible pour le pays {} : {}", s.getPaysId(), e.getMessage());
             }
         }
         return closed;
+    }
+
+    private void notifyClosed(PeriodClosureService.AutoClosed c, LocalDate today) {
+        try {
+            Map<String, String> vars = Map.of(
+                    "month", String.format("%02d/%d", c.month().getMonthValue(), c.month().getYear()),
+                    "closedAt", c.closedAt().atZoneSameInstant(clock.getZone()).format(CLOSED_AT));
+            if (notifications.notify(EVENT, c.paysId(), c.closureId(), vars)) {
+                ledger.save(PayrollPeriodNotification.of(c.paysId(), c.month().getYear(), c.month().getMonthValue(),
+                        PayrollPeriodNotification.AUTO_CLOSED, today));
+            }
+        } catch (RuntimeException e) {
+            log.warn("Avis de clôture automatique non envoyé (pays {}, {}) : {}", c.paysId(), c.month(), e.getMessage());
+        }
     }
 }

@@ -170,13 +170,16 @@ public class PeriodClosureService {
         return view(year, month, c, rule, resultCounts(paysId, year).getOrDefault(month, 0L), LocalDate.now(clock));
     }
 
-    /** Rule 7 for one country — the nightly job calls it once per country. Returns months closed. */
+    /** A month closed by {@link #autoClosePays}; the caller notifies once the transaction is committed. */
+    public record AutoClosed(Long paysId, YearMonth month, Long closureId, OffsetDateTime closedAt) {}
+
+    /** Rule 7 for one country — the nightly job calls it once per country. Returns the months closed. */
     @Transactional
-    public int autoClosePays(Long paysId, LocalDate today) {
+    public List<AutoClosed> autoClosePays(Long paysId, LocalDate today) {
         Rule rule = rule(paysId);
-        if (rule.autoCloseDelayDays() == null) return 0;
+        if (rule.autoCloseDelayDays() == null) return List.of();
         Map<Integer, Map<Integer, Long>> countsByYear = new HashMap<>();
-        int closed = 0;
+        List<AutoClosed> closed = new ArrayList<>();
         YearMonth current = YearMonth.from(today);
         for (int i = 0; i < AUTO_CLOSE_LOOKBACK_MONTHS; i++) {
             YearMonth ym = current.minusMonths(i);
@@ -205,9 +208,10 @@ public class PeriodClosureService {
                     c = again.get();
                 }
             }
-            if (closures.autoCloseIfOpen(c.getId(), OffsetDateTime.now(clock)) == 1) {
+            OffsetDateTime now = OffsetDateTime.now(clock);
+            if (closures.autoCloseIfOpen(c.getId(), now) == 1) {
                 saveEvent(PayrollPeriodClosureEvent.of(c.getId(), PayrollPeriodClosureEvent.AUTO_CLOSED, null));
-                closed++;
+                closed.add(new AutoClosed(paysId, ym, c.getId(), now));
             }
         }
         return closed;
