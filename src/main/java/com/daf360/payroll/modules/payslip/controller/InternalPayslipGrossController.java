@@ -38,9 +38,12 @@ public class InternalPayslipGrossController {
      *                      payslip of the month was imported
      * @param employeeCount distinct matricules counted
      * @param batchCount    batches imported for the month (any status)
+     * @param netTotal      sum of the same pages' net pay; null when none carries it
+     * @param contributionsTotal sum of the same pages' total contributions; null when none carries it
      */
     public record PayslipGross(Long paysId, int year, int month, BigDecimal grossTotal, String currency,
-                               int employeeCount, int batchCount) {}
+                               int employeeCount, int batchCount,
+                               BigDecimal netTotal, BigDecimal contributionsTotal) {}
 
     /** GET /api/payroll/internal/payslip-gross?paysId=179&amp;year=2026&amp;month=12 */
     @GetMapping("/api/payroll/internal/payslip-gross")
@@ -53,7 +56,8 @@ public class InternalPayslipGrossController {
         requireInternalKey(key);
         MonthGross g = grossService.monthGross(paysId, year, month);
         String currency = countryRepo.findByPaysId(paysId).map(PayrollCountry::getCurrencyCode).orElse(null);
-        return new PayslipGross(paysId, year, month, g.grossTotal(), currency, g.employeeCount(), g.batchCount());
+        return new PayslipGross(paysId, year, month, g.grossTotal(), currency, g.employeeCount(), g.batchCount(),
+                g.netTotal(), g.contributionsTotal());
     }
 
     private void requireInternalKey(String provided) {
