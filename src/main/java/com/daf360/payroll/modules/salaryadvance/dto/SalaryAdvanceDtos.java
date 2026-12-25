@@ -70,6 +70,8 @@ public final class SalaryAdvanceDtos {
             @DecimalMin("0.001") @Digits(integer = 12, fraction = 3) BigDecimal directorThreshold,
             /** Null on write = keep / default true. */
             Boolean requireSignedContract,
+            /** Retenues d'avance d'un mois : au plus ce % du net (1 à 100). Null = pas de limite. */
+            @DecimalMin("1") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal maxDeductionPct,
             OffsetDateTime updatedAt
     ) {}
 
@@ -87,8 +89,19 @@ public final class SalaryAdvanceDtos {
             Integer maxInstallments,
             Integer minSeniorityMonths,
             /** The current payroll month in the entity's zone. */
-            String earliestFirstMonth
+            String earliestFirstMonth,
+            /** Net salary saved in the payroll configuration — null when unknown (no 40 % rule then). */
+            BigDecimal netSalary,
+            /** Plafond du pays en % du net (V46) — null = pas de limite. */
+            BigDecimal maxDeductionPct,
+            /** Most advances may withhold in one month: {@code maxDeductionPct} % of {@code netSalary}. Null without both. */
+            BigDecimal maxMonthlyDeduction,
+            /** Instalments already planned on the employee's granted advances, by month (current on). */
+            List<MonthAmount> plannedDeductions
     ) {}
+
+    /** An amount for one payroll month, "yyyy-MM". */
+    public record MonthAmount(String month, BigDecimal amount) {}
 
     public record InstallmentDto(
             Long id,

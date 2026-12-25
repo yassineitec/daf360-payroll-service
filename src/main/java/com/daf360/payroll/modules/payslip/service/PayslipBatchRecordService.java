@@ -33,7 +33,9 @@ import java.util.stream.Stream;
  *   <li>CREATE — 1er lot du mois ;</li>
  *   <li>REPLACE — « Changer » : le nouveau lot remplace le lot en cours ;</li>
  *   <li>RESTORE — « Restaurer » : un lot remplacé redevient le lot en cours ;</li>
- *   <li>ARCHIVE — lot plus ancien que le lot en cours (repris du navigateur), gardé remplacé d'emblée.</li>
+ *   <li>ARCHIVE — lot plus ancien que le lot en cours (repris du navigateur), gardé remplacé d'emblée ;</li>
+ *   <li>DELETE — suppression logique d'un lot (en cours ou remplacé), restaurable (V35) ;</li>
+ *   <li>UNDELETE — « Restaurer » un lot supprimé : il revient là où il était.</li>
  * </ul>
  *
  * <p>Le traitement lui-même (lecture du PDF, matricule, montants, dépôt SharePoint) reste dans
@@ -93,7 +95,7 @@ public class PayslipBatchRecordService {
 
         if (current.isPresent() && createdAt.isBefore(current.get().getCreatedAt())) {
             // Plus ancien que le lot en cours : gardé remplacé d'emblée, le lot en cours ne bouge pas.
-            audit(current.get().getId(), b, PayslipBatchAudit.ARCHIVE, PayslipBatchSnapshot.of(b, rows), userId);
+            audit(current.get().getId(), PayslipBatchAudit.ARCHIVE, PayslipBatchSnapshot.of(b, rows), userId);
             return get(id);
         }
         String action = current.isPresent() ? PayslipBatchAudit.REPLACE : PayslipBatchAudit.CREATE;
@@ -101,6 +103,28 @@ public class PayslipBatchRecordService {
         batches.saveAndFlush(b);
         lines.saveAllAndFlush(rows);
         audit(id, b, action, out, userId);
+        return get(id);
+    }
+
+    /**
+     * Suppression logique : le lot sort de payslip_batches (s'il était le lot en cours, le mois
+     * n'a plus de lot en cours) et une ligne DELETE garde son contenu complet dans l'audit.
+     * Un lot remplacé peut aussi être supprimé. Les fiches déposées dans SharePoint ne bougent pas.
+     */
+    @Transactional
+    public BatchDto delete(Long id) {
+        Long userId = userContext.currentUserId();
+        Optional<PayslipBatch> cur = batches.findById(id);
+        if (cur.isPresent()) {
+            scopeGuard.requireInScope(cur.get().getPaysId());
+            audit(null, PayslipBatchAudit.DELETE, takeOut(cur.get()), userId);
+            return get(id);
+        }
+        PayslipBatchAudit last = audits.findReplaced(id)
+                .orElseThrow(() -> new NoSuchElementException("Lot de fiches de paie introuvable : " + id));
+        scopeGuard.requireInScope(last.getPaysId());
+        if (PayslipBatchAudit.DELETE.equals(last.getAction())) throw new IllegalStateException("Ce lot est déjà supprimé.");
+        audit(null, PayslipBatchAudit.DELETE, read(last), userId);
         return get(id);
     }
 
@@ -117,9 +141,17 @@ public class PayslipBatchRecordService {
         scopeGuard.requireInScope(last.getPaysId());
         Long userId = userContext.currentUserId();
         PayslipBatchSnapshot target = read(last);
+        Optional<PayslipBatch> current = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
+                target.paysId(), target.periodYear(), target.periodMonth());
 
-        PayslipBatchSnapshot out = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
-                target.paysId(), target.periodYear(), target.periodMonth()).map(this::takeOut).orElse(null);
+        // Lot supprimé : il revient là où il était — parmi les lots remplacés si le mois a
+        // un lot en cours, sinon comme lot en cours.
+        boolean wasDeleted = PayslipBatchAudit.DELETE.equals(last.getAction());
+        if (wasDeleted && current.isPresent()) {
+            audit(current.get().getId(), PayslipBatchAudit.UNDELETE, target, userId);
+            return get(id);
+        }
+        PayslipBatchSnapshot out = current.map(this::takeOut).orElse(null);
         PayslipBatch b = new PayslipBatch();
         target.copyTo(b);
         batches.saveAndFlush(b);
@@ -129,11 +161,11 @@ public class PayslipBatchRecordService {
             l.copyTo(row);
             return row;
         }).toList());
-        audit(id, b, PayslipBatchAudit.RESTORE, out, userId);
+        audit(id, b, wasDeleted ? PayslipBatchAudit.UNDELETE : PayslipBatchAudit.RESTORE, out, userId);
         return get(id);
     }
 
-    /** Lots visibles par l'appelant (pays de son périmètre), en cours puis remplacés, du plus récent au plus ancien. */
+    /** Lots visibles par l'appelant (pays de son périmètre), en cours puis sortis (remplacés ou supprimés), du plus récent au plus ancien. */
     @Transactional(readOnly = true)
     public List<BatchDto> list() {
         PageRequest page = PageRequest.of(0, LIST_MAX);
@@ -155,7 +187,7 @@ public class PayslipBatchRecordService {
                 .toList();
     }
 
-    /** Un lot, en cours ou remplacé. */
+    /** Un lot, en cours, remplacé ou supprimé. */
     @Transactional(readOnly = true)
     public BatchDto get(Long id) {
         Optional<PayslipBatch> cur = batches.findById(id);
@@ -181,16 +213,27 @@ public class PayslipBatchRecordService {
         return snap;
     }
 
-    private void audit(long batchId, PayslipBatchFields period, String action, PayslipBatchSnapshot out, Long userId) {
+    /** Ligne d'audit d'un lot qui devient le lot en cours ({@code b}) ; {@code out} = le lot qui sort, s'il y en a un. */
+    private void audit(long batchId, PayslipBatchFields b, String action, PayslipBatchSnapshot out, Long userId) {
+        write(batchId, b.getPaysId(), b.getPeriodYear(), b.getPeriodMonth(), action, out, userId);
+    }
+
+    /** Ligne d'audit qui ne concerne que le lot {@code out} (ARCHIVE, DELETE, UNDELETE parmi les remplacés). */
+    private void audit(Long batchId, String action, PayslipBatchSnapshot out, Long userId) {
+        write(batchId, out.paysId(), out.periodYear(), out.periodMonth(), action, out, userId);
+    }
+
+    private void write(Long batchId, Long paysId, Integer year, Integer month, String action,
+                       PayslipBatchSnapshot out, Long userId) {
         PayslipBatchAudit a = new PayslipBatchAudit();
         a.setBatchId(batchId);
-        a.setPaysId(period.getPaysId());
-        a.setPeriodYear(period.getPeriodYear());
-        a.setPeriodMonth(period.getPeriodMonth());
+        a.setPaysId(paysId);
+        a.setPeriodYear(year);
+        a.setPeriodMonth(month);
         a.setAction(action);
         if (out != null) {
             a.setReplacedBatchId(out.id());
-            a.setSnapshot(write(out));
+            a.setSnapshot(toJson(out));
         }
         a.setDoneBy(userId);
         a.setDoneAt(OffsetDateTime.now());
@@ -266,8 +309,10 @@ public class PayslipBatchRecordService {
                 .collect(Collectors.toMap(PaysRef::getId, Function.identity()));
     }
 
-    /** {@code replacedBy} : la dernière ligne d'audit d'un lot remplacé, null pour le lot en cours. */
-    private static BatchDto toDto(PayslipBatchSnapshot s, PaysRef pays, PayslipBatchAudit replacedBy) {
+    /** {@code last} : la dernière ligne d'audit d'un lot sorti (remplacé ou supprimé), null pour le lot en cours. */
+    private static BatchDto toDto(PayslipBatchSnapshot s, PaysRef pays, PayslipBatchAudit last) {
+        boolean deleted = last != null && PayslipBatchAudit.DELETE.equals(last.getAction());
+        PayslipBatchAudit replacedBy = deleted ? null : last;
         List<PageResult> details = s.lines().stream()
                 .sorted(Comparator.comparing(PayslipBatchSnapshot.Line::pageNumber))
                 .map(l -> new PageResult(l.pageNumber(), l.matricule(), l.readBy(), l.employeeFullName(),
@@ -281,7 +326,8 @@ public class PayslipBatchRecordService {
                 s.periodYear(), s.periodMonth(), s.fileName(), s.activityRef(),
                 s.grossTotal(), s.contributionsTotal(), s.netTotal(), s.createdBy(),
                 replacedBy != null ? replacedBy.getBatchId() : null,
-                replacedBy != null ? replacedBy.getDoneAt() : null, result);
+                replacedBy != null ? replacedBy.getDoneAt() : null,
+                deleted ? last.getDoneAt() : null, result);
     }
 
     // ── Outils ───────────────────────────────────────────────────────────────
@@ -295,7 +341,7 @@ public class PayslipBatchRecordService {
         }
     }
 
-    private String write(PayslipBatchSnapshot s) {
+    private String toJson(PayslipBatchSnapshot s) {
         try {
             return json.writeValueAsString(s);
         } catch (JsonProcessingException e) {

@@ -72,5 +72,7 @@ public final class PayslipBatchDtos {
             /** Lot qui l'a remplacé ; null = lot en cours du pays pour ce mois. */
             Long replacedById,
             OffsetDateTime replacedAt,
+            /** Date de la suppression logique ; null = lot non supprimé. */
+            OffsetDateTime deletedAt,
             BatchResult result) {}
 }

@@ -39,10 +39,16 @@ public class PayslipBatchRecordController {
         return service.get(id);
     }
 
-    /** Remet ce lot (remplacé) en cours pour son pays et son mois — base seulement. */
+    /** Lot remplacé : le remet en cours. Lot supprimé : le remet là où il était. Base seulement. */
     @PostMapping("/{id}/restore")
     public BatchDto restore(@PathVariable Long id) {
         return service.restore(id);
+    }
+
+    /** Suppression logique : le lot est gardé dans l'audit et reste restaurable. */
+    @DeleteMapping("/{id}")
+    public BatchDto delete(@PathVariable Long id) {
+        return service.delete(id);
     }
 
     @PostMapping
