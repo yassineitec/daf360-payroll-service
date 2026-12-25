@@ -103,6 +103,7 @@ public class PayrollLeaveSettingsService {
         });
 
         return new SettingsView(paysId, start, start <= 1 ? null : start - 1,
+                s != null ? s.getClosingDay() : null, s != null ? s.getAutoCloseDelayDays() : null,
                 example.from(), example.to(), catalogue.isPresent(), rows);
     }
 
@@ -167,6 +168,32 @@ public class PayrollLeaveSettingsService {
     // ── Types ───────────────────────────────────────────────────────────────────────────────
 
     /** From / to inclusive; endDay null = calendar month. */
+    /** Monthly closing rule (V46): target day and auto-close delay; both may be blank. */
+    @Transactional
+    public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays, Long caller) {
+        requirePays(paysId);
+        if (closingDay != null && (closingDay < 1 || closingDay > 31)) {
+            throw new IllegalArgumentException("Le jour de clôture doit être compris entre 1 et 31.");
+        }
+        if (autoCloseDelayDays != null && (autoCloseDelayDays < 0 || autoCloseDelayDays > 60)) {
+            throw new IllegalArgumentException("Le délai de clôture automatique doit être compris entre 0 et 60 jours.");
+        }
+        if (autoCloseDelayDays != null && closingDay == null) {
+            throw new IllegalArgumentException("Renseignez d'abord le jour de clôture : sans lui, la clôture "
+                    + "automatique n'a pas de date de départ.");
+        }
+        PayrollPeriodSetting s = periodRepo.findById(paysId).orElseGet(() -> {
+            PayrollPeriodSetting n = new PayrollPeriodSetting();
+            n.setPaysId(paysId);
+            return n;
+        });
+        s.setClosingDay(closingDay);
+        s.setAutoCloseDelayDays(autoCloseDelayDays);
+        s.setUpdatedBy(caller);
+        periodRepo.save(s);
+        return view(paysId);
+    }
+
     public record PayPeriod(LocalDate from, LocalDate to, int startDay, Integer endDay) {
         public boolean calendarMonth() { return startDay <= 1; }
     }
@@ -175,6 +202,10 @@ public class PayrollLeaveSettingsService {
             Long paysId,
             int periodStartDay,
             Integer periodEndDay,
+            /** Day of month the payroll should be closed by (V46); null = no target. */
+            Integer closingDay,
+            /** Days after the target before the month closes by itself; null = never. */
+            Integer autoCloseDelayDays,
             /** The current month's period with these settings — shown as an example. */
             LocalDate examplePeriodFrom,
             LocalDate examplePeriodTo,

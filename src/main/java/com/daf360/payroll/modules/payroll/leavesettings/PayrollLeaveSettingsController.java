@@ -17,6 +17,8 @@ public class PayrollLeaveSettingsController {
     private static final String WRITE = "hasAnyAuthority('PAYROLL_MANAGE_RUBRIQUES','PAYROLL_APPROVE_PARAMSET',"
             + "'PAYROLL_SUPER_ADMIN')";
 
+    private static final String CLOSING = "hasAnyAuthority('PAYROLL_CLOSE_PERIOD','PAYROLL_SUPER_ADMIN')";
+
     private final PayrollLeaveSettingsService service;
     private final UserContextService userContext;
 
@@ -43,6 +45,14 @@ public class PayrollLeaveSettingsController {
                                                              @RequestBody RuleRequest body) {
         return service.saveRule(paysId, code, Boolean.TRUE.equals(body.deductsSalary()), userContext.currentUserId());
     }
+
+    @PutMapping("/{paysId}/closing")
+    @PreAuthorize(CLOSING)
+    public PayrollLeaveSettingsService.SettingsView saveClosing(@PathVariable Long paysId, @RequestBody ClosingRequest body) {
+        return service.saveClosing(paysId, body.closingDay(), body.autoCloseDelayDays(), userContext.currentUserId());
+    }
+
+    public record ClosingRequest(Integer closingDay, Integer autoCloseDelayDays) {}
 
     public record PeriodRequest(Integer periodStartDay, Integer periodEndDay) {}
 
