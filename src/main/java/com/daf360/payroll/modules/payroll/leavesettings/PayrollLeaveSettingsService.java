@@ -105,6 +105,7 @@ public class PayrollLeaveSettingsService {
         return new SettingsView(paysId, start, start <= 1 ? null : start - 1,
                 s != null ? s.getClosingDay() : null, s != null ? s.getAutoCloseDelayDays() : null,
                 s != null ? s.getInputDeadlineDay() : null,
+                s == null || s.isPlRequiresPayrollClosure(),
                 example.from(), example.to(), catalogue.isPresent(), rows);
     }
 
@@ -172,6 +173,13 @@ public class PayrollLeaveSettingsService {
     @Transactional
     public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays,
                                     Integer inputDeadlineDay, Long caller) {
+        return saveClosing(paysId, closingDay, autoCloseDelayDays, inputDeadlineDay, null, caller);
+    }
+
+    /** Same, plus the P&L switch (V48); plRequiresPayrollClosure null = keep the saved value. */
+    @Transactional
+    public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays,
+                                    Integer inputDeadlineDay, Boolean plRequiresPayrollClosure, Long caller) {
         requirePays(paysId);
         if (closingDay != null && (closingDay < 1 || closingDay > 31)) {
             throw new IllegalArgumentException("Le jour de clôture doit être compris entre 1 et 31.");
@@ -194,6 +202,7 @@ public class PayrollLeaveSettingsService {
         s.setClosingDay(closingDay);
         s.setAutoCloseDelayDays(autoCloseDelayDays);
         s.setInputDeadlineDay(inputDeadlineDay);
+        if (plRequiresPayrollClosure != null) s.setPlRequiresPayrollClosure(plRequiresPayrollClosure);
         s.setUpdatedBy(caller);
         periodRepo.save(s);
         return view(paysId);
@@ -214,6 +223,8 @@ public class PayrollLeaveSettingsService {
             Integer autoCloseDelayDays,
             /** Day of the payroll month after which its inputs are locked (V47); null = none. */
             Integer inputDeadlineDay,
+            /** True = the P&L period of a month cannot be closed while its payroll is open (V48). */
+            boolean plRequiresPayrollClosure,
             /** The current month's period with these settings — shown as an example. */
             LocalDate examplePeriodFrom,
             LocalDate examplePeriodTo,

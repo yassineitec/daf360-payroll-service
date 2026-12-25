@@ -66,4 +66,13 @@ class LeaveSettingsClosingTest {
         assertThatThrownBy(() -> service.saveClosing(179L, null, null, 0, 10L)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.saveClosing(179L, null, null, 32, 10L)).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test void plSwitchDefaultsToRequiredAndIsKeptWhenNotSent() {
+        assertThat(service.saveClosing(179L, 25, 5, null, 10L).plRequiresPayrollClosure())
+                .as("a new country requires the payroll close").isTrue();
+        assertThat(service.saveClosing(179L, 25, 5, null, false, 10L).plRequiresPayrollClosure()).isFalse();
+        assertThat(service.saveClosing(179L, 25, 5, null, null, 10L).plRequiresPayrollClosure())
+                .as("null keeps the saved value").isFalse();
+        assertThat(service.saveClosing(179L, 25, 5, null, true, 10L).plRequiresPayrollClosure()).isTrue();
+    }
 }

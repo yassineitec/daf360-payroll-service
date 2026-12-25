@@ -1,6 +1,8 @@
 package com.daf360.payroll.modules.periodclosure;
 
 import com.daf360.payroll.config.AppProperties;
+import com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSetting;
+import com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSettingRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.AccessDeniedException;
@@ -31,16 +33,22 @@ public class InternalPeriodLockController {
     private final PeriodInputLockService lock;
     private final PayrollPeriodClosureRepository closures;
     private final AppProperties appProperties;
+    private final PayrollPeriodSettingRepository settings;
 
     public InternalPeriodLockController(PeriodInputLockService lock, PayrollPeriodClosureRepository closures,
-                                        AppProperties appProperties) {
+                                        AppProperties appProperties, PayrollPeriodSettingRepository settings) {
         this.lock = lock;
         this.closures = closures;
         this.appProperties = appProperties;
+        this.settings = settings;
     }
 
+    /**
+     * plRequiresClosure: the country's V48 switch (true when the country has no settings row) —
+     * false lets facturation close the P&amp;L period of this month even though payroll is open.
+     */
     public record ClosureState(Long paysId, int year, int month, boolean closed, OffsetDateTime closedAt,
-                               boolean closedAuto) {}
+                               boolean closedAuto, boolean plRequiresClosure) {}
 
     /** GET /api/payroll/internal/period-lock?paysId=179&amp;from=2026-12-01&amp;to=2026-12-05 */
     @GetMapping("/api/payroll/internal/period-lock")
@@ -67,10 +75,11 @@ public class InternalPeriodLockController {
             @RequestHeader(value = HEADER, required = false) String key) {
         requireInternalKey(key);
         if (month < 1 || month > 12) throw new IllegalArgumentException("Mois invalide (1 à 12).");
+        boolean required = settings.findById(paysId).map(PayrollPeriodSetting::isPlRequiresPayrollClosure).orElse(true);
         return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
                 .filter(PayrollPeriodClosure::isClosed)
-                .map(c -> new ClosureState(paysId, year, month, true, c.getClosedAt(), c.isClosedAuto()))
-                .orElse(new ClosureState(paysId, year, month, false, null, false));
+                .map(c -> new ClosureState(paysId, year, month, true, c.getClosedAt(), c.isClosedAuto(), required))
+                .orElse(new ClosureState(paysId, year, month, false, null, false, required));
     }
 
     private void requireInternalKey(String provided) {

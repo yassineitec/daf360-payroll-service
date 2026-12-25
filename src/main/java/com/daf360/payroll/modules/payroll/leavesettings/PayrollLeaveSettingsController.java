@@ -58,10 +58,12 @@ public class PayrollLeaveSettingsController {
     public PayrollLeaveSettingsService.SettingsView saveClosing(@PathVariable Long paysId, @RequestBody ClosingRequest body) {
         scope.requireInScope(paysId);
         return service.saveClosing(paysId, body.closingDay(), body.autoCloseDelayDays(),
-                body.inputDeadlineDay(), userContext.currentUserId());
+                body.inputDeadlineDay(), body.plRequiresPayrollClosure(), userContext.currentUserId());
     }
 
-    public record ClosingRequest(Integer closingDay, Integer autoCloseDelayDays, Integer inputDeadlineDay) {}
+    /** plRequiresPayrollClosure null = keep the saved value (true for a new country). */
+    public record ClosingRequest(Integer closingDay, Integer autoCloseDelayDays, Integer inputDeadlineDay,
+                                 Boolean plRequiresPayrollClosure) {}
 
     public record PeriodRequest(Integer periodStartDay, Integer periodEndDay) {}
 

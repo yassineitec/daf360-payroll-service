@@ -39,6 +39,10 @@ public class PayrollPeriodSetting {
     @Column(name = "input_deadline_day")
     private Integer inputDeadlineDay;
 
+    /** True = facturation refuses to close a P&L period while this payroll month is open (V48). */
+    @Column(name = "pl_requires_payroll_closure", nullable = false)
+    private boolean plRequiresPayrollClosure = true;
+
     @Column(name = "updated_by")
     private Long updatedBy;
 

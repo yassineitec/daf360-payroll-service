@@ -17,7 +17,10 @@ class InternalPeriodLockControllerTest {
     private final PeriodInputLockService lock = mock(PeriodInputLockService.class);
     private final PayrollPeriodClosureRepository closures = mock(PayrollPeriodClosureRepository.class);
     private final AppProperties props = new AppProperties();
-    private final InternalPeriodLockController controller = new InternalPeriodLockController(lock, closures, props);
+    private final com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSettingRepository settings =
+            mock(com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSettingRepository.class);
+    private final InternalPeriodLockController controller =
+            new InternalPeriodLockController(lock, closures, props, settings);
 
     private void key(String k) { props.setInternalApiKey(k); }
 
@@ -61,6 +64,17 @@ class InternalPeriodLockControllerTest {
         assertThat(r.closed()).isFalse();
         assertThat(r.closedAt()).isNull();
         assertThat(r.closedAuto()).isFalse();
+        assertThat(r.plRequiresClosure()).as("no settings row = required").isTrue();
+    }
+
+    @Test void closureStateCarriesTheCountryPlSwitch() {
+        key("secret");
+        var s = new com.daf360.payroll.modules.payroll.leavesettings.PayrollPeriodSetting();
+        s.setPaysId(179L);
+        s.setPlRequiresPayrollClosure(false);
+        when(settings.findById(179L)).thenReturn(Optional.of(s));
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(179L, 2026, 12)).thenReturn(Optional.empty());
+        assertThat(controller.periodClosure(179L, 2026, 12, "secret").plRequiresClosure()).isFalse();
     }
 
     @Test void closureStateOfAClosedMonth() {
