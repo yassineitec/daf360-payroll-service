@@ -34,12 +34,14 @@ public class PayrollLeaveSettingsController {
     @GetMapping("/{paysId}")
     @PreAuthorize(READ)
     public PayrollLeaveSettingsService.SettingsView view(@PathVariable Long paysId) {
+        scope.requireInScope(paysId);
         return service.view(paysId);
     }
 
     @PutMapping("/{paysId}/period")
     @PreAuthorize(WRITE)
     public PayrollLeaveSettingsService.SettingsView savePeriod(@PathVariable Long paysId, @RequestBody PeriodRequest body) {
+        scope.requireInScope(paysId);
         return service.savePeriod(paysId, body.periodStartDay(), body.periodEndDay(), userContext.currentUserId());
     }
 
@@ -47,6 +49,7 @@ public class PayrollLeaveSettingsController {
     @PreAuthorize(WRITE)
     public PayrollLeaveSettingsService.SettingsView saveRule(@PathVariable Long paysId, @PathVariable String code,
                                                              @RequestBody RuleRequest body) {
+        scope.requireInScope(paysId);
         return service.saveRule(paysId, code, Boolean.TRUE.equals(body.deductsSalary()), userContext.currentUserId());
     }
 

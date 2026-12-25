@@ -35,4 +35,20 @@ class PayrollLeaveSettingsControllerScopeTest {
                 .filter(x -> x.getName().equals("view")).findFirst().orElseThrow();
         assertThat(m.getAnnotation(PreAuthorize.class).value()).contains("PAYROLL_CLOSE_PERIOD");
     }
+
+    @Test
+    void viewSavePeriodAndSaveRuleRefuseACountryOutsideTheCallerScope() {
+        PayrollLeaveSettingsService service = mock(PayrollLeaveSettingsService.class);
+        PaysScopeGuard guard = mock(PaysScopeGuard.class);
+        doThrow(new AccessDeniedException("hors périmètre")).when(guard).requireInScope(63L);
+        PayrollLeaveSettingsController controller =
+                new PayrollLeaveSettingsController(service, mock(UserContextService.class), guard);
+
+        assertThatThrownBy(() -> controller.view(63L)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.savePeriod(63L, new PayrollLeaveSettingsController.PeriodRequest(21, 20)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.saveRule(63L, "CP", new PayrollLeaveSettingsController.RuleRequest(true)))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
+    }
 }
