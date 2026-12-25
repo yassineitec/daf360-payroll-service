@@ -26,11 +26,14 @@ public class PeriodClosureController {
     private final PeriodClosureService service;
     private final UserContextService userContext;
     private final PaysScopeGuard scope;
+    private final PeriodChecklistService checklist;
 
-    public PeriodClosureController(PeriodClosureService service, UserContextService userContext, PaysScopeGuard scope) {
+    public PeriodClosureController(PeriodClosureService service, UserContextService userContext, PaysScopeGuard scope,
+                                   PeriodChecklistService checklist) {
         this.service = service;
         this.userContext = userContext;
         this.scope = scope;
+        this.checklist = checklist;
     }
 
     @GetMapping
@@ -46,6 +49,14 @@ public class PeriodClosureController {
                                                        @PathVariable int month) {
         scope.requireInScope(paysId);
         return service.events(paysId, year, month);
+    }
+
+    @GetMapping("/{paysId}/{year}/{month}/checklist")
+    @PreAuthorize(READ)
+    public PeriodChecklistService.Checklist checklist(@PathVariable Long paysId, @PathVariable int year,
+                                                      @PathVariable int month) {
+        scope.requireInScope(paysId);
+        return checklist.checklist(paysId, year, month);
     }
 
     @PostMapping("/{paysId}/{year}/{month}/close")
