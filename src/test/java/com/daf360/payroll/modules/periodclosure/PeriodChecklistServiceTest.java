@@ -2,7 +2,7 @@ package com.daf360.payroll.modules.periodclosure;
 
 import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig;
 import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfigRepository;
-import com.daf360.payroll.modules.payroll.entity.PayrollResult;
+import com.daf360.payroll.modules.payroll.repository.PayrollResultStamp;
 import com.daf360.payroll.modules.payroll.leavesettings.PayrollLeaveSettingsService;
 import com.daf360.payroll.modules.payroll.repository.PayrollResultRepository;
 import com.daf360.payroll.modules.payroll.variable.HrPayrollInputsClient;
@@ -54,12 +54,8 @@ class PeriodChecklistServiceTest {
         return new HrEmployeeDto(id, PAYS, "CDI", "G1", "D", BigDecimal.TEN, null, null);
     }
 
-    static PayrollResult result(long emp, boolean ok, int calcAt) {
-        PayrollResult r = new PayrollResult();
-        r.setId((long) calcAt);
-        r.setEmployeeId(emp);
-        r.setConvergenceOk(ok);
-        return r;
+    static PayrollResultStamp result(long emp, boolean ok, int calcAt) {
+        return new PayrollResultStamp(emp, ok, null, (long) calcAt);
     }
 
     static UsersRef user(long id, String name) {
@@ -71,7 +67,7 @@ class PeriodChecklistServiceTest {
 
     @BeforeEach void defaults() {
         when(hrEmployees.fetchActiveEmployeesOrThrow(PAYS)).thenReturn(List.of(emp(1), emp(2), emp(3)));
-        when(results.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11))
+        when(results.findStampsByPeriod(PAYS, 2026, 11))
                 .thenReturn(List.of(result(1, true, 1), result(2, true, 2), result(3, true, 3)));
         when(configs.findByProfileUserIdIn(anyCollection())).thenAnswer(i -> {
             return ((java.util.Collection<Long>) i.getArgument(0)).stream().map(id -> {
@@ -103,7 +99,7 @@ class PeriodChecklistServiceTest {
     }
 
     @Test void employeesWithoutResultAreListedByName() {
-        when(results.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenReturn(List.of(result(1, true, 1)));
+        when(results.findStampsByPeriod(PAYS, 2026, 11)).thenReturn(List.of(result(1, true, 1)));
         Item i = item("EMPLOYEES_WITHOUT_RESULT");
         assertThat(i.status()).isEqualTo("ISSUE");
         assertThat(i.count()).isEqualTo(2);
@@ -112,7 +108,7 @@ class PeriodChecklistServiceTest {
 
     @Test void detailsAreCappedAtTwenty() {
         when(hrEmployees.fetchActiveEmployeesOrThrow(PAYS)).thenReturn(IntStream.rangeClosed(1, 30).mapToObj(n -> emp(n)).toList());
-        when(results.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenReturn(List.of());
+        when(results.findStampsByPeriod(PAYS, 2026, 11)).thenReturn(List.of());
         Item i = item("EMPLOYEES_WITHOUT_RESULT");
         assertThat(i.count()).isEqualTo(30);
         assertThat(i.details()).hasSize(20);
@@ -132,7 +128,7 @@ class PeriodChecklistServiceTest {
 
     @Test void convergenceFailuresUseTheLatestResultOnly() {
         // employee 2: old failing row superseded by a newer converged one; employee 3 still failing
-        when(results.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenReturn(List.of(
+        when(results.findStampsByPeriod(PAYS, 2026, 11)).thenReturn(List.of(
                 result(1, true, 1), result(2, false, 2), result(2, true, 5), result(3, false, 3)));
         Item i = item("CONVERGENCE_FAILURES");
         assertThat(i.status()).isEqualTo("ISSUE");
@@ -187,7 +183,7 @@ class PeriodChecklistServiceTest {
     }
 
     @Test void resultsAndAdvancesAndPayslipsFailuresAreUnknown() {
-        when(results.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenThrow(new RuntimeException("db"));
+        when(results.findStampsByPeriod(PAYS, 2026, 11)).thenThrow(new RuntimeException("db"));
         when(installments.findPlannedFor(PAYS, 2026, 11)).thenThrow(new RuntimeException("db"));
         when(payslips.monthGross(PAYS, 2026, 11)).thenThrow(new RuntimeException("db"));
         assertThat(item("EMPLOYEES_WITHOUT_RESULT").status()).isEqualTo("UNKNOWN");

@@ -16,6 +16,10 @@ import java.util.Map;
  * Nightly automatic close (spec §5): for every country with an auto-close delay, closes the
  * months that are due (rule 7). Re-running is harmless (conditional UPDATE in the service).
  * Disabled with app.period-closure.auto-enabled=false.
+ * <p>
+ * A failed AUTO_CLOSED notice is logged and <b>not retried</b>: the close is already committed and
+ * the ledger row is only written once the notice went out, but the month is no longer due, so the
+ * next pass never reaches it again.
  */
 @Slf4j
 @Component

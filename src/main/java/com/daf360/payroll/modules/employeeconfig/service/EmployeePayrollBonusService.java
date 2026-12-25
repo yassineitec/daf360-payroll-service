@@ -45,7 +45,7 @@ public class EmployeePayrollBonusService {
     private void requireMonthOpen(Long profileUserId, Integer month, Integer year) {
         if (month == null || year == null) return;
         inputLock.requireInputsOpen(paysOf(profileUserId), YearMonth.of(year, month),
-                PaysScopeGuard.hasAuthority(PermissionCatalog.BYPASS_INPUT_DEADLINE));
+                PaysScopeGuard.canBypassInputDeadline());
     }
 
     /** The employee's payroll-config country, else the HR user's. */

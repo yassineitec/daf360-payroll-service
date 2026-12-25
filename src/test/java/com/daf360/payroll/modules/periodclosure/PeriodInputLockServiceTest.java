@@ -112,6 +112,15 @@ class PeriodInputLockServiceTest {
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("clôturée");
     }
 
+    @Test void requireNotClosedIgnoresTheDeadlineButRefusesAClosedMonth() {
+        setting(1, 10);
+        service.requireNotClosed(PAYS, YearMonth.of(2026, 12)); // deadline passed: fine
+        closed(2026, 12);
+        assertThatThrownBy(() -> service.requireNotClosed(PAYS, YearMonth.of(2026, 12)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("clôturée");
+        service.requireNotClosed(null, YearMonth.of(2026, 12));
+    }
+
     @Test void nullPaysIsNeverLocked() {
         service.requireInputsOpen(null, YearMonth.of(2026, 12), false);
         assertThat(service.check(null, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 2)).locked()).isFalse();

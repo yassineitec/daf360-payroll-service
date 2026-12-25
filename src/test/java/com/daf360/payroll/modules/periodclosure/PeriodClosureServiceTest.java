@@ -26,11 +26,12 @@ class PeriodClosureServiceTest {
     private final UsersRefRepository users = mock(UsersRefRepository.class);
     /** « Aujourd'hui » = 1er décembre 2026, à Tunis. */
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T09:00:00Z"), ZoneId.of("Africa/Tunis"));
+    private final ClosureRowCreator creator = mock(ClosureRowCreator.class);
     private PeriodClosureService service;
 
     @BeforeEach
     void setUp() {
-        service = new PeriodClosureService(closures, events, settings, results, users, clock);
+        service = new PeriodClosureService(closures, events, settings, results, users, clock, creator);
         when(closures.save(any())).thenAnswer(inv -> {
             PayrollPeriodClosure c = inv.getArgument(0);
             if (c.getId() == null) c.setId(42L);
@@ -67,6 +68,15 @@ class PeriodClosureServiceTest {
         return c;
     }
 
+    /** No row yet; the creator makes one, which the re-read then finds. */
+    private PayrollPeriodClosure createdOnDemand(int month) {
+        PayrollPeriodClosure c = new PayrollPeriodClosure();
+        c.setId(42L); c.setPaysId(PAYS); c.setPeriodYear(2026); c.setPeriodMonth(month); c.setStatus("OPEN");
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, month))
+            .thenReturn(Optional.empty(), Optional.of(c));
+        return c;
+    }
+
     private String lastEventType() {
         ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
         verify(events, atLeastOnce()).save(cap.capture());
@@ -90,6 +100,7 @@ class PeriodClosureServiceTest {
     // ── close ──
     @Test void closeCreatesTheRowAndAnEvent() {
         resultsFor(2026, 11, 3);
+        createdOnDemand(11);
         var view = service.close(PAYS, 2026, 11, false, 10L);
         assertThat(view.status()).isEqualTo("CLOSED");
         assertThat(view.closedAuto()).isFalse();
@@ -99,6 +110,8 @@ class PeriodClosureServiceTest {
         when(results.countEmployeesByMonth(PAYS, 2026)).thenReturn(List.of());
         assertThatThrownBy(() -> service.close(PAYS, 2026, 11, false, 10L))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("aucun résultat");
+        verify(creator, never()).createOpen(any(), anyInt(), anyInt());
+        createdOnDemand(11);
         assertThat(service.close(PAYS, 2026, 11, true, 10L).status()).isEqualTo("CLOSED");
     }
     @Test void closeRefusesAFutureMonth() {
@@ -216,7 +229,7 @@ class PeriodClosureServiceTest {
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(eq(PAYS), anyInt(), anyInt()))
             .thenReturn(Optional.empty())          // first read: no row yet
             .thenReturn(Optional.of(winner));      // re-read after the unique violation
-        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        doThrow(new DataIntegrityViolationException("dup")).when(creator).createOpen(any(), anyInt(), anyInt());
         when(closures.autoCloseIfOpen(eq(99L), any())).thenReturn(1);
         assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).hasSize(1);
     }
@@ -225,34 +238,51 @@ class PeriodClosureServiceTest {
     @Test void ensureClosureIdReturnsTheExistingRow() {
         stored(11, "OPEN", false);
         assertThat(service.ensureClosureId(PAYS, 2026, 11)).isEqualTo(7L);
-        verify(closures, never()).saveAndFlush(any());
+        verify(creator, never()).createOpen(any(), anyInt(), anyInt());
     }
     @Test void ensureClosureIdCreatesAnOpenRowWhenMissing() {
-        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenReturn(Optional.empty());
-        assertThat(service.ensureClosureId(PAYS, 2026, 11)).isNotNull();
-        verify(closures).saveAndFlush(any());
+        createdOnDemand(11);
+        assertThat(service.ensureClosureId(PAYS, 2026, 11)).isEqualTo(42L);
+        verify(creator).createOpen(PAYS, 2026, 11);
     }
     @Test void ensureClosureIdAbsorbsACreationRace() {
         PayrollPeriodClosure winner = new PayrollPeriodClosure();
         winner.setId(99L);
         when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11))
             .thenReturn(Optional.empty()).thenReturn(Optional.of(winner));
-        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        // The creator's own (REQUIRES_NEW) transaction fails; the caller re-reads the winner's row.
+        doThrow(new DataIntegrityViolationException("dup")).when(creator).createOpen(any(), anyInt(), anyInt());
         assertThat(service.ensureClosureId(PAYS, 2026, 11)).isEqualTo(99L);
     }
 
     // ── review fixes ──
-    @Test void closeTurnsAUniqueViolationOnANewRowInto409() {
+    @Test void closeAfterLosingTheCreationRaceToAClosedRowIs409() {
         resultsFor(2026, 11, 3);
-        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        PayrollPeriodClosure winner = createdOnDemand(11);
+        winner.setStatus("CLOSED");
+        doThrow(new DataIntegrityViolationException("dup")).when(creator).createOpen(any(), anyInt(), anyInt());
         assertThatThrownBy(() -> service.close(PAYS, 2026, 11, false, 10L))
-            .isInstanceOf(IllegalStateException.class).hasMessageContaining("rechargez la page");
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("déjà clôturé");
+        verify(events, never()).save(any());
     }
-    @Test void setClosingDateTurnsAUniqueViolationInto409() {
-        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 12)).thenReturn(Optional.empty());
-        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+    @Test void closeAfterLosingTheCreationRaceToAnOpenRowClosesIt() {
+        resultsFor(2026, 11, 3);
+        createdOnDemand(11);
+        doThrow(new DataIntegrityViolationException("dup")).when(creator).createOpen(any(), anyInt(), anyInt());
+        assertThat(service.close(PAYS, 2026, 11, false, 10L).status()).isEqualTo("CLOSED");
+    }
+    @Test void setClosingDateAfterLosingTheRaceToAClosedRowIsRefused() {
+        PayrollPeriodClosure winner = createdOnDemand(12);
+        winner.setStatus("CLOSED");
+        doThrow(new DataIntegrityViolationException("dup")).when(creator).createOpen(any(), anyInt(), anyInt());
         assertThatThrownBy(() -> service.setClosingDate(PAYS, 2026, 12, LocalDate.of(2026, 12, 18), 10L))
-            .isInstanceOf(IllegalStateException.class).hasMessageContaining("rechargez la page");
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void clearingTheDateOfAMonthWithoutRowCreatesNothing() {
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 12)).thenReturn(Optional.empty());
+        service.setClosingDate(PAYS, 2026, 12, null, 10L);
+        verify(creator, never()).createOpen(any(), anyInt(), anyInt());
+        verify(events, never()).save(any());
     }
     @Test void unchangedClosingDateWritesNothing() {
         PayrollPeriodClosure c = stored(12, "OPEN", false);
@@ -260,11 +290,11 @@ class PeriodClosureServiceTest {
         var view = service.setClosingDate(PAYS, 2026, 12, LocalDate.of(2026, 12, 18), 10L);
         assertThat(view.targetDate()).isEqualTo(LocalDate.of(2026, 12, 18));
         verify(closures, never()).save(any());
-        verify(closures, never()).saveAndFlush(any());
         verify(events, never()).save(any());
     }
     @Test void eventsAreStampedFromTheInjectedClock() {
         resultsFor(2026, 11, 3);
+        createdOnDemand(11);
         service.close(PAYS, 2026, 11, false, 10L);
         ArgumentCaptor<PayrollPeriodClosureEvent> cap = ArgumentCaptor.forClass(PayrollPeriodClosureEvent.class);
         verify(events).save(cap.capture());

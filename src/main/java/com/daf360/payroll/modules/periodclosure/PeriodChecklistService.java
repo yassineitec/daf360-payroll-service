@@ -2,7 +2,7 @@ package com.daf360.payroll.modules.periodclosure;
 
 import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig;
 import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfigRepository;
-import com.daf360.payroll.modules.payroll.entity.PayrollResult;
+import com.daf360.payroll.modules.payroll.repository.PayrollResultStamp;
 import com.daf360.payroll.modules.payroll.leavesettings.PayrollLeaveSettingsService;
 import com.daf360.payroll.modules.payroll.repository.PayrollResultRepository;
 import com.daf360.payroll.modules.payroll.variable.HrPayrollInputsClient;
@@ -18,6 +18,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -74,8 +76,8 @@ public class PeriodChecklistService {
 
         // Read once, shared by the three employee-based checks. null = RH unreachable.
         List<HrEmployeeClient.HrEmployeeDto> active = safe("employés actifs", () -> hrEmployees.fetchActiveEmployeesOrThrow(paysId));
-        List<PayrollResult> latest = safe("résultats de paie", () -> PayrollResultRepository.latestPerEmployee(
-                results.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)));
+        List<PayrollResultStamp> latest = safe("résultats de paie",
+                () -> latestPerEmployee(results.findStampsByPeriod(paysId, year, month)));
 
         List<Item> items = new ArrayList<>();
         items.add(withoutResult(active, latest));
@@ -87,12 +89,23 @@ public class PeriodChecklistService {
         return new Checklist(items);
     }
 
+    /** Latest run per employee (calculation date, then id) — same rule as PayrollResultRepository.latestPerEmployee. */
+    static List<PayrollResultStamp> latestPerEmployee(List<PayrollResultStamp> rows) {
+        Comparator<PayrollResultStamp> newest = Comparator
+                .comparing(PayrollResultStamp::calculatedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(PayrollResultStamp::id, Comparator.nullsFirst(Comparator.naturalOrder()));
+        return new ArrayList<>(rows.stream()
+                .collect(Collectors.toMap(PayrollResultStamp::employeeId, Function.identity(),
+                        BinaryOperator.maxBy(newest), LinkedHashMap::new))
+                .values());
+    }
+
     // ── checks ──
 
-    private Item withoutResult(List<HrEmployeeClient.HrEmployeeDto> active, List<PayrollResult> latest) {
+    private Item withoutResult(List<HrEmployeeClient.HrEmployeeDto> active, List<PayrollResultStamp> latest) {
         String code = "EMPLOYEES_WITHOUT_RESULT";
         if (active == null || latest == null) return unknown(code, WARNING, "Salariés sans résultat de paie");
-        Set<Long> calculated = latest.stream().map(PayrollResult::getEmployeeId).collect(Collectors.toSet());
+        Set<Long> calculated = latest.stream().map(PayrollResultStamp::employeeId).collect(Collectors.toSet());
         List<Long> missing = active.stream().map(HrEmployeeClient.HrEmployeeDto::userId)
                 .filter(id -> id != null && !calculated.contains(id)).distinct().toList();
         return build(code, WARNING, missing.size(),
@@ -118,10 +131,10 @@ public class PeriodChecklistService {
                 "Tous les salariés actifs ont une configuration de paie", names(missing));
     }
 
-    private Item convergence(List<PayrollResult> latest) {
+    private Item convergence(List<PayrollResultStamp> latest) {
         String code = "CONVERGENCE_FAILURES";
         if (latest == null) return unknown(code, WARNING, "Calculs non convergés");
-        List<Long> bad = latest.stream().filter(r -> !r.isConvergenceOk()).map(PayrollResult::getEmployeeId).distinct().toList();
+        List<Long> bad = latest.stream().filter(r -> !r.convergenceOk()).map(PayrollResultStamp::employeeId).distinct().toList();
         return build(code, WARNING, bad.size(),
                 bad.size() + " calcul(s) de paie n'ont pas convergé",
                 "Tous les calculs de paie ont convergé", names(bad));

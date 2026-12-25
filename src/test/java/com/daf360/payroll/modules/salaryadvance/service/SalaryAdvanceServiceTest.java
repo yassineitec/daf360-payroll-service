@@ -54,7 +54,13 @@ class SalaryAdvanceServiceTest {
 
     @Mock com.daf360.payroll.modules.periodclosure.PeriodInputLockService inputLock;
 
-    @InjectMocks SalaryAdvanceService service;
+    SalaryAdvanceService service;
+
+    @org.junit.jupiter.api.BeforeEach
+    void buildService() {
+        service = new SalaryAdvanceService(advanceRepo, installmentRepo, policyRepo, historyRepo, usersRefRepo,
+                userContext, hr, configHistory, configHistoryReader, inputLock, java.time.Clock.systemDefaultZone());
+    }
 
     private static final Long EMPLOYEE = 100L;
     private static final Long PAYROLL_USER = 200L;
@@ -392,12 +398,59 @@ class SalaryAdvanceServiceTest {
         SalaryAdvanceInstallment l = line(33, 1, now);
         when(installmentRepo.findAllById(any())).thenReturn(List.of(l));
         when(advanceRepo.findAllById(any())).thenReturn(List.of(advance(SalaryAdvanceStatus.REPAYING)));
-        doThrow(new IllegalStateException("verrouillée")).when(inputLock).requireInputsOpen(PAYS, now, false);
+        doThrow(new IllegalStateException("clôturé")).when(inputLock).requireNotClosed(PAYS, now);
 
         assertThatThrownBy(() -> service.markDeducted(new InstallmentActionRequest(List.of(33L), null), PAYROLL_USER))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(l.getStatus()).isEqualTo(InstallmentStatus.PLANNED);
         verify(installmentRepo, never()).saveAll(any());
+    }
+
+    @Test
+    void markDeducted_afterTheDeadline_isAllowed_onlyTheClosedGuardIsAsked() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvance repaying = advance(SalaryAdvanceStatus.REPAYING);
+        repaying.setOutstandingAmount(new BigDecimal("900.000"));
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(line(33, 1, now)));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(repaying));
+        when(installmentRepo.existsBySalaryAdvanceIdAndStatus(7L, InstallmentStatus.PLANNED)).thenReturn(true);
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        int n = service.markDeducted(new InstallmentActionRequest(List.of(33L), null), PAYROLL_USER);
+
+        assertThat(n).isEqualTo(1);
+        verify(inputLock).requireNotClosed(PAYS, now);
+        verify(inputLock, never()).requireInputsOpen(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void skip_keepsTheFullGuard_deadlineIncluded() {
+        YearMonth now = YearMonth.now();
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(line(33, 1, now)));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(advance(SalaryAdvanceStatus.REPAYING)));
+        doThrow(new IllegalStateException("délai dépassé")).when(inputLock).requireInputsOpen(PAYS, now, false);
+
+        assertThatThrownBy(() -> service.skip(new InstallmentActionRequest(List.of(33L), "Pas ce mois"), PAYROLL_USER))
+                .isInstanceOf(IllegalStateException.class);
+        verify(inputLock, never()).requireNotClosed(any(), any());
+    }
+
+    @Test
+    void waive_asSuperAdmin_passesBypassTrue() {
+        YearMonth now = YearMonth.now();
+        SalaryAdvance repaying = advance(SalaryAdvanceStatus.REPAYING);
+        repaying.setOutstandingAmount(new BigDecimal("900.000"));
+        when(installmentRepo.findAllById(any())).thenReturn(List.of(line(33, 1, now)));
+        when(advanceRepo.findAllById(any())).thenReturn(List.of(repaying));
+        when(installmentRepo.existsBySalaryAdvanceIdAndStatus(7L, InstallmentStatus.PLANNED)).thenReturn(true);
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.TestingAuthenticationToken(
+                        "u", "p", "PAYROLL_SUPER_ADMIN"));
+
+        service.waive(new InstallmentActionRequest(List.of(33L), "Règlement solde"), PAYROLL_USER);
+
+        verify(inputLock).requireInputsOpen(PAYS, now, true);
     }
 
     @Test

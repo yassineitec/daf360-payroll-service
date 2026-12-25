@@ -76,6 +76,17 @@ public class PeriodInputLockService {
         }
     }
 
+    /**
+     * Refuses only a CLOSED month. For records that are not pay inputs (e.g. marking an
+     * instalment as deducted): they stay possible after the input deadline, never on a closed month.
+     */
+    @Transactional(readOnly = true)
+    public void requireNotClosed(Long paysId, YearMonth ym) {
+        if (paysId == null) return;
+        MonthLock l = lockFor(paysId, ym);
+        if (CLOSED.equals(l.lock())) throw new IllegalStateException(message(l));
+    }
+
     /** True when inputs of {@code ym} are refused to a caller without bypass. */
     @Transactional(readOnly = true)
     public boolean isLocked(Long paysId, YearMonth ym) {

@@ -40,6 +40,11 @@ public class PaysScopeGuard {
         return hasAuthority(PermissionCatalog.SUPER_ADMIN);
     }
 
+    /** Input-deadline bypass: the dedicated permission, or super-admin. Never forgives a CLOSED month. */
+    public static boolean canBypassInputDeadline() {
+        return hasAuthority(PermissionCatalog.BYPASS_INPUT_DEADLINE) || isSuperAdmin();
+    }
+
     public static boolean hasAuthority(String code) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return auth != null && auth.getAuthorities().stream()

@@ -68,12 +68,12 @@ class EmployeePayrollBonusServiceTest {
     }
 
     @Test
-    void create_bypassPermissionIsPassedOnButSuperAdminAloneIsNot() {
+    void create_bypassPermissionAndSuperAdminBothBypassTheDeadline() {
         paysOfConfig(10L, 179L);
         when(repo.save(any(EmployeePayrollBonus.class))).thenAnswer(inv -> inv.getArgument(0));
         authority("PAYROLL_SUPER_ADMIN");
         service().create(10L, req(11, 2026), 1L);
-        org.mockito.Mockito.verify(lock).requireInputsOpen(179L, java.time.YearMonth.of(2026, 11), false);
+        org.mockito.Mockito.verify(lock).requireInputsOpen(179L, java.time.YearMonth.of(2026, 11), true);
         authority("PAYROLL_BYPASS_INPUT_DEADLINE");
         service().create(10L, req(10, 2026), 1L);
         org.mockito.Mockito.verify(lock).requireInputsOpen(179L, java.time.YearMonth.of(2026, 10), true);

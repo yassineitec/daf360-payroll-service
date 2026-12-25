@@ -31,13 +31,16 @@ public class PeriodClosureService {
     private final PayrollResultRepository results;
     private final UsersRefRepository users;
     private final Clock clock;
+    private final ClosureRowCreator rowCreator;
 
     public PeriodClosureService(PayrollPeriodClosureRepository closures,
                                 PayrollPeriodClosureEventRepository events,
                                 PayrollPeriodSettingRepository settings,
                                 PayrollResultRepository results,
                                 UsersRefRepository users,
-                                Clock clock) {
+                                Clock clock,
+                                ClosureRowCreator rowCreator) {
+        this.rowCreator = rowCreator;
         this.closures = closures;
         this.events = events;
         this.settings = settings;
@@ -101,14 +104,15 @@ public class PeriodClosureService {
         if (YearMonth.of(year, month).isAfter(YearMonth.from(today))) {
             throw new IllegalArgumentException("Impossible de clôturer un mois futur.");
         }
-        PayrollPeriodClosure c = findOrNew(paysId, year, month);
-        if (c.isClosed()) {
-            throw new IllegalStateException(String.format("Le mois %02d/%d est déjà clôturé.", month, year));
-        }
+        Optional<PayrollPeriodClosure> existing = closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
+        if (existing.filter(PayrollPeriodClosure::isClosed).isPresent()) throw alreadyClosed(year, month);
         long count = resultCounts(paysId, year).getOrDefault(month, 0L);
         if (count == 0 && !confirmNoResults) {
             throw new IllegalArgumentException("Ce mois n'a aucun résultat de paie : confirmez la clôture.");
         }
+        PayrollPeriodClosure c = existing.orElseGet(() -> createRow(paysId, year, month));
+        // A concurrent caller may have closed it between the read and the creation race.
+        if (c.isClosed()) throw alreadyClosed(year, month);
         c.setStatus(PayrollPeriodClosure.CLOSED);
         c.setClosedAt(OffsetDateTime.now(clock));
         c.setClosedBy(caller);
@@ -149,14 +153,20 @@ public class PeriodClosureService {
     @Transactional
     public MonthView setClosingDate(Long paysId, int year, int month, LocalDate date, Long caller) {
         requirePeriod(paysId, year, month);
-        PayrollPeriodClosure c = findOrNew(paysId, year, month);
+        Optional<PayrollPeriodClosure> existing = closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
+        if (existing.isEmpty() && date == null) {
+            // Nothing stored and nothing to store: no row, no event.
+            return view(year, month, null, rule(paysId), resultCounts(paysId, year).getOrDefault(month, 0L),
+                    LocalDate.now(clock));
+        }
+        PayrollPeriodClosure c = existing.orElseGet(() -> createRow(paysId, year, month));
         if (c.isClosed()) {
             throw new IllegalArgumentException("La date d'un mois clôturé ne peut pas être modifiée.");
         }
         Rule rule = rule(paysId);
         if (Objects.equals(c.getClosingDateOverride(), date)) {
             // Nothing changes: no write, no event.
-            return view(year, month, c.getId() != null ? c : null, rule,
+            return view(year, month, c, rule,
                     resultCounts(paysId, year).getOrDefault(month, 0L), LocalDate.now(clock));
         }
         LocalDate before = ClosureCalendar.targetDate(rule.closingDay(), c.getClosingDateOverride(), year, month);
@@ -198,15 +208,9 @@ public class PeriodClosureService {
             if (row.isPresent()) {
                 c = row.get();
             } else {
-                try {
-                    c = closures.saveAndFlush(newRow(paysId, ym.getYear(), ym.getMonthValue()));
-                } catch (DataIntegrityViolationException race) {
-                    // Someone created the row meanwhile: carry on with theirs.
-                    Optional<PayrollPeriodClosure> again = closures.findByPaysIdAndPeriodYearAndPeriodMonth(
-                            paysId, ym.getYear(), ym.getMonthValue());
-                    if (again.isEmpty()) continue;
-                    c = again.get();
-                }
+                Optional<PayrollPeriodClosure> created = createOrReread(paysId, ym.getYear(), ym.getMonthValue());
+                if (created.isEmpty()) continue;
+                c = created.get();
             }
             OffsetDateTime now = OffsetDateTime.now(clock);
             if (closures.autoCloseIfOpen(c.getId(), now) == 1) {
@@ -226,13 +230,8 @@ public class PeriodClosureService {
         requirePeriod(paysId, year, month);
         Optional<PayrollPeriodClosure> row = closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
         if (row.isPresent()) return row.get().getId();
-        try {
-            return closures.saveAndFlush(newRow(paysId, year, month)).getId();
-        } catch (DataIntegrityViolationException race) {
-            return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
-                    .map(PayrollPeriodClosure::getId)
-                    .orElseThrow(() -> new IllegalStateException("Impossible de créer la ligne de clôture."));
-        }
+        return createOrReread(paysId, year, month).map(PayrollPeriodClosure::getId)
+                .orElseThrow(() -> new IllegalStateException("Impossible de créer la ligne de clôture."));
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────────────
@@ -270,9 +269,27 @@ public class PeriodClosureService {
                 inputDeadline, ClosureCalendar.inputLock(closed, inputDeadline, today));
     }
 
-    private PayrollPeriodClosure findOrNew(Long paysId, int year, int month) {
-        return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
-                .orElseGet(() -> newRow(paysId, year, month));
+    private static IllegalStateException alreadyClosed(int year, int month) {
+        return new IllegalStateException(String.format("Le mois %02d/%d est déjà clôturé.", month, year));
+    }
+
+    private PayrollPeriodClosure createRow(Long paysId, int year, int month) {
+        return createOrReread(paysId, year, month)
+                .orElseThrow(() -> new IllegalStateException("Impossible de créer la ligne de clôture."));
+    }
+
+    /**
+     * Creates the OPEN row in its own transaction ({@link ClosureRowCreator}); when a concurrent
+     * creator won the unique constraint, returns the row it created. The failed insert only rolled
+     * back the inner transaction, so this re-read runs in a healthy one.
+     */
+    private Optional<PayrollPeriodClosure> createOrReread(Long paysId, int year, int month) {
+        try {
+            rowCreator.createOpen(paysId, year, month);
+        } catch (DataIntegrityViolationException race) {
+            // Someone created the row meanwhile: fall through and use theirs.
+        }
+        return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
     }
 
     /** New rows are flushed so a unique-constraint race surfaces here and becomes a 409. */
@@ -288,14 +305,6 @@ public class PeriodClosureService {
     private void saveEvent(PayrollPeriodClosureEvent e) {
         e.setCreatedAt(OffsetDateTime.now(clock));
         events.save(e);
-    }
-
-    private static PayrollPeriodClosure newRow(Long paysId, int year, int month) {
-        PayrollPeriodClosure c = new PayrollPeriodClosure();
-        c.setPaysId(paysId);
-        c.setPeriodYear(year);
-        c.setPeriodMonth(month);
-        return c;
     }
 
     private String userName(Long id) {
