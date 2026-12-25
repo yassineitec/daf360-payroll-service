@@ -54,10 +54,11 @@ public class PayrollLeaveSettingsController {
     @PreAuthorize(CLOSING)
     public PayrollLeaveSettingsService.SettingsView saveClosing(@PathVariable Long paysId, @RequestBody ClosingRequest body) {
         scope.requireInScope(paysId);
-        return service.saveClosing(paysId, body.closingDay(), body.autoCloseDelayDays(), userContext.currentUserId());
+        return service.saveClosing(paysId, body.closingDay(), body.autoCloseDelayDays(),
+                body.inputDeadlineDay(), userContext.currentUserId());
     }
 
-    public record ClosingRequest(Integer closingDay, Integer autoCloseDelayDays) {}
+    public record ClosingRequest(Integer closingDay, Integer autoCloseDelayDays, Integer inputDeadlineDay) {}
 
     public record PeriodRequest(Integer periodStartDay, Integer periodEndDay) {}
 

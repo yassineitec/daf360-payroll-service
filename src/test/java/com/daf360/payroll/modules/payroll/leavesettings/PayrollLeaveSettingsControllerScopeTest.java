@@ -24,9 +24,9 @@ class PayrollLeaveSettingsControllerScopeTest {
         PayrollLeaveSettingsController controller =
                 new PayrollLeaveSettingsController(service, mock(UserContextService.class), guard);
 
-        assertThatThrownBy(() -> controller.saveClosing(63L, new PayrollLeaveSettingsController.ClosingRequest(25, 5)))
+        assertThatThrownBy(() -> controller.saveClosing(63L, new PayrollLeaveSettingsController.ClosingRequest(25, 5, null)))
                 .isInstanceOf(AccessDeniedException.class);
-        verify(service, never()).saveClosing(any(), any(), any(), any());
+        verify(service, never()).saveClosing(any(), any(), any(), any(), any());
     }
 
     @Test

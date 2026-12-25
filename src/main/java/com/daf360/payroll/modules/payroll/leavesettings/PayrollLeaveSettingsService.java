@@ -104,6 +104,7 @@ public class PayrollLeaveSettingsService {
 
         return new SettingsView(paysId, start, start <= 1 ? null : start - 1,
                 s != null ? s.getClosingDay() : null, s != null ? s.getAutoCloseDelayDays() : null,
+                s != null ? s.getInputDeadlineDay() : null,
                 example.from(), example.to(), catalogue.isPresent(), rows);
     }
 
@@ -169,10 +170,14 @@ public class PayrollLeaveSettingsService {
 
     /** Monthly closing rule (V46): target day and auto-close delay; both may be blank. */
     @Transactional
-    public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays, Long caller) {
+    public SettingsView saveClosing(Long paysId, Integer closingDay, Integer autoCloseDelayDays,
+                                    Integer inputDeadlineDay, Long caller) {
         requirePays(paysId);
         if (closingDay != null && (closingDay < 1 || closingDay > 31)) {
             throw new IllegalArgumentException("Le jour de clôture doit être compris entre 1 et 31.");
+        }
+        if (inputDeadlineDay != null && (inputDeadlineDay < 1 || inputDeadlineDay > 31)) {
+            throw new IllegalArgumentException("La date limite de saisie doit être un jour compris entre 1 et 31.");
         }
         if (autoCloseDelayDays != null && (autoCloseDelayDays < 0 || autoCloseDelayDays > 60)) {
             throw new IllegalArgumentException("Le délai de clôture automatique doit être compris entre 0 et 60 jours.");
@@ -188,6 +193,7 @@ public class PayrollLeaveSettingsService {
         });
         s.setClosingDay(closingDay);
         s.setAutoCloseDelayDays(autoCloseDelayDays);
+        s.setInputDeadlineDay(inputDeadlineDay);
         s.setUpdatedBy(caller);
         periodRepo.save(s);
         return view(paysId);
@@ -206,6 +212,8 @@ public class PayrollLeaveSettingsService {
             Integer closingDay,
             /** Days after the target before the month closes by itself; null = never. */
             Integer autoCloseDelayDays,
+            /** Day of the payroll month after which its inputs are locked (V47); null = none. */
+            Integer inputDeadlineDay,
             /** The current month's period with these settings — shown as an example. */
             LocalDate examplePeriodFrom,
             LocalDate examplePeriodTo,

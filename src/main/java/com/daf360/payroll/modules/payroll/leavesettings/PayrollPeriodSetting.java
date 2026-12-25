@@ -35,6 +35,10 @@ public class PayrollPeriodSetting {
     @Column(name = "auto_close_delay_days")
     private Integer autoCloseDelayDays;
 
+    /** Day of payroll month M after which inputs of M are locked (V47, 1-31); null = no deadline. */
+    @Column(name = "input_deadline_day")
+    private Integer inputDeadlineDay;
+
     @Column(name = "updated_by")
     private Long updatedBy;
 

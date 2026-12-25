@@ -32,27 +32,38 @@ class LeaveSettingsClosingTest {
     }
 
     @Test void savesDayAndDelayAndShowsThem() {
-        var view = service.saveClosing(179L, 25, 5, 10L);
+        var view = service.saveClosing(179L, 25, 5, null, 10L);
         assertThat(view.closingDay()).isEqualTo(25);
         assertThat(view.autoCloseDelayDays()).isEqualTo(5);
         assertThat(view.periodStartDay()).as("a new row keeps the calendar month").isEqualTo(1);
     }
 
     @Test void blanksAreAllowed() {
-        var view = service.saveClosing(179L, null, null, 10L);
+        var view = service.saveClosing(179L, null, null, null, 10L);
         assertThat(view.closingDay()).isNull();
         assertThat(view.autoCloseDelayDays()).isNull();
     }
 
     @Test void outOfRangeValuesAreRefused() {
-        assertThatThrownBy(() -> service.saveClosing(179L, 0, null, 10L)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.saveClosing(179L, 32, null, 10L)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.saveClosing(179L, 25, -1, 10L)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service.saveClosing(179L, 25, 61, 10L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.saveClosing(179L, 0, null, null, 10L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.saveClosing(179L, 32, null, null, 10L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.saveClosing(179L, 25, -1, null, 10L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.saveClosing(179L, 25, 61, null, 10L)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test void aDelayWithoutADayIsRefused() {
-        assertThatThrownBy(() -> service.saveClosing(179L, null, 5, 10L))
+        assertThatThrownBy(() -> service.saveClosing(179L, null, 5, null, 10L))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("jour de clôture");
+    }
+
+    @Test void savesAndShowsTheInputDeadlineDay() {
+        var view = service.saveClosing(179L, 25, 5, 12, 10L);
+        assertThat(view.inputDeadlineDay()).isEqualTo(12);
+        assertThat(service.saveClosing(179L, 25, 5, null, 10L).inputDeadlineDay()).isNull();
+    }
+
+    @Test void inputDeadlineOutOfRangeIsRefused() {
+        assertThatThrownBy(() -> service.saveClosing(179L, null, null, 0, 10L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.saveClosing(179L, null, null, 32, 10L)).isInstanceOf(IllegalArgumentException.class);
     }
 }

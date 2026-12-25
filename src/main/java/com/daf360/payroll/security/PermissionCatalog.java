@@ -36,6 +36,8 @@ public final class PermissionCatalog {
     public static final String CLOSE_PERIOD                = "PAYROLL_CLOSE_PERIOD";
     /** Reopen a closed month — reason required. */
     public static final String REOPEN_PERIOD               = "PAYROLL_REOPEN_PERIOD";
+    /** Lets the holder enter payroll inputs after the country's input deadline (never in a closed month). */
+    public static final String BYPASS_INPUT_DEADLINE       = "PAYROLL_BYPASS_INPUT_DEADLINE";
     /**
      * Finance's decision on a salary advance. A FACT_ code (declared in FactPermissionCatalog):
      * finance is the approval hub, payroll owns the data, so payroll-service checks it.
@@ -54,7 +56,8 @@ public final class PermissionCatalog {
             RUN_ENGINE, VIEW_RESULTS, MANAGE_RUBRIQUES, MANAGE_COUNTRIES,
             IMPORT_CALIBRATION, VIEW_BUDGET_AGGREGATE,
             VIEW_EMPLOYEE_CONFIG, MANAGE_EMPLOYEE_CONFIG,
-            MANAGE_SALARY_ADVANCES, CLOSE_PERIOD, REOPEN_PERIOD
+            MANAGE_SALARY_ADVANCES, CLOSE_PERIOD, REOPEN_PERIOD,
+            BYPASS_INPUT_DEADLINE
     );
 
     /** Permissions that bypass pays isolation. */
