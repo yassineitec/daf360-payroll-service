@@ -218,6 +218,26 @@ class PeriodClosureServiceTest {
         assertThat(service.autoClosePays(PAYS, LocalDate.of(2026, 12, 1))).isEqualTo(1);
     }
 
+    // ── ensureClosureId (reminders) ──
+    @Test void ensureClosureIdReturnsTheExistingRow() {
+        stored(11, "OPEN", false);
+        assertThat(service.ensureClosureId(PAYS, 2026, 11)).isEqualTo(7L);
+        verify(closures, never()).saveAndFlush(any());
+    }
+    @Test void ensureClosureIdCreatesAnOpenRowWhenMissing() {
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11)).thenReturn(Optional.empty());
+        assertThat(service.ensureClosureId(PAYS, 2026, 11)).isNotNull();
+        verify(closures).saveAndFlush(any());
+    }
+    @Test void ensureClosureIdAbsorbsACreationRace() {
+        PayrollPeriodClosure winner = new PayrollPeriodClosure();
+        winner.setId(99L);
+        when(closures.findByPaysIdAndPeriodYearAndPeriodMonth(PAYS, 2026, 11))
+            .thenReturn(Optional.empty()).thenReturn(Optional.of(winner));
+        doThrow(new DataIntegrityViolationException("dup")).when(closures).saveAndFlush(any());
+        assertThat(service.ensureClosureId(PAYS, 2026, 11)).isEqualTo(99L);
+    }
+
     // ── review fixes ──
     @Test void closeTurnsAUniqueViolationOnANewRowInto409() {
         resultsFor(2026, 11, 3);

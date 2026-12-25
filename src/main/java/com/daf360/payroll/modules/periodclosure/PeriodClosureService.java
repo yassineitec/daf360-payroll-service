@@ -213,6 +213,24 @@ public class PeriodClosureService {
         return closed;
     }
 
+    /**
+     * Id of the month's closure row, creating an OPEN row when none exists yet (the reminders
+     * need an entity to point at). A concurrent creation is absorbed: the winner's row is used.
+     */
+    @Transactional
+    public Long ensureClosureId(Long paysId, int year, int month) {
+        requirePeriod(paysId, year, month);
+        Optional<PayrollPeriodClosure> row = closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month);
+        if (row.isPresent()) return row.get().getId();
+        try {
+            return closures.saveAndFlush(newRow(paysId, year, month)).getId();
+        } catch (DataIntegrityViolationException race) {
+            return closures.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
+                    .map(PayrollPeriodClosure::getId)
+                    .orElseThrow(() -> new IllegalStateException("Impossible de créer la ligne de clôture."));
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────────────────
 
     private record Rule(Integer closingDay, Integer autoCloseDelayDays, Integer inputDeadlineDay) {}
