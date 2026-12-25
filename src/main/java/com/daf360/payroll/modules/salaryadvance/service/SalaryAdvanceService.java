@@ -399,7 +399,15 @@ public class SalaryAdvanceService {
     /** Granted, money not out yet — payroll's payout queue. */
     @Transactional(readOnly = true)
     public List<AdvanceDto> listToDisburse() {
-        return toDtos(queue(SalaryAdvanceStatus.APPROVED));
+        // Onglet « À verser » : l'avance accordée le plus récemment en tête (décision finance,
+        // puis date de demande). `queue()` reste du plus ancien au plus récent pour les files
+        // de validation qui le partagent.
+        return toDtos(queue(SalaryAdvanceStatus.APPROVED).stream()
+                .sorted(Comparator.comparing(SalaryAdvance::getFinanceDecidedAt,
+                                Comparator.nullsLast(Comparator.<OffsetDateTime>reverseOrder()))
+                        .thenComparing(SalaryAdvance::getCreatedAt,
+                                Comparator.nullsLast(Comparator.<OffsetDateTime>reverseOrder())))
+                .toList());
     }
 
     /**
