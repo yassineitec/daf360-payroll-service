@@ -247,4 +247,18 @@ class PeriodClosureServiceTest {
         verify(events).save(cap.capture());
         assertThat(cap.getValue().getCreatedAt().toInstant()).isEqualTo(Instant.parse("2026-12-01T09:00:00Z"));
     }
+
+    @Test void yearViewCarriesTheInputDeadlineAndLock() {
+        PayrollPeriodSetting s = new PayrollPeriodSetting();
+        s.setPaysId(PAYS);
+        s.setInputDeadlineDay(10);
+        when(settings.findById(PAYS)).thenReturn(Optional.of(s));
+        PayrollPeriodClosure nov = stored(11, PayrollPeriodClosure.CLOSED, false);
+        when(closures.findByPaysIdAndPeriodYear(PAYS, 2026)).thenReturn(List.of(nov));
+        var months = service.year(PAYS, 2026);
+        assertThat(months.get(9).inputLock()).isEqualTo("DEADLINE_PASSED"); // Oct, deadline 10/10 < 01/12
+        assertThat(months.get(9).inputDeadline()).isEqualTo(LocalDate.of(2026, 10, 10));
+        assertThat(months.get(10).inputLock()).isEqualTo("CLOSED");
+        assertThat(months.get(11).inputLock()).isEqualTo("OPEN"); // Dec deadline 10/12 still ahead
+    }
 }

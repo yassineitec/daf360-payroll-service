@@ -215,12 +215,12 @@ public class PeriodClosureService {
 
     // ── Helpers ───────────────────────────────────────────────────────────────────────────
 
-    private record Rule(Integer closingDay, Integer autoCloseDelayDays) {}
+    private record Rule(Integer closingDay, Integer autoCloseDelayDays, Integer inputDeadlineDay) {}
 
     private Rule rule(Long paysId) {
         return settings.findById(paysId)
-                .map(s -> new Rule(s.getClosingDay(), s.getAutoCloseDelayDays()))
-                .orElse(new Rule(null, null));
+                .map(s -> new Rule(s.getClosingDay(), s.getAutoCloseDelayDays(), s.getInputDeadlineDay()))
+                .orElse(new Rule(null, null, null));
     }
 
     private Map<Integer, Long> resultCounts(Long paysId, int year) {
@@ -237,13 +237,15 @@ public class PeriodClosureService {
         boolean suspended = c != null && c.isAutoCloseSuspended();
         LocalDate target = ClosureCalendar.targetDate(rule.closingDay(), override, year, month);
         Long closedBy = c != null ? c.getClosedBy() : null;
+        LocalDate inputDeadline = ClosureCalendar.inputDeadline(rule.inputDeadlineDay(), year, month);
         return new MonthView(
                 month, target, ClosureCalendar.targetSource(rule.closingDay(), override),
                 closed ? null : ClosureCalendar.autoCloseDate(target, rule.autoCloseDelayDays(), suspended),
                 closed ? PayrollPeriodClosure.CLOSED : PayrollPeriodClosure.OPEN,
                 ClosureCalendar.state(closed, target, count, today),
                 c != null ? c.getClosedAt() : null, closedBy, userName(closedBy),
-                c != null && c.isClosedAuto(), suspended, count);
+                c != null && c.isClosedAuto(), suspended, count,
+                inputDeadline, ClosureCalendar.inputLock(closed, inputDeadline, today));
     }
 
     private PayrollPeriodClosure findOrNew(Long paysId, int year, int month) {
@@ -308,7 +310,11 @@ public class PeriodClosureService {
             String closedByName,
             boolean closedAuto,
             boolean autoCloseSuspended,
-            long resultCount
+            long resultCount,
+            /** Last day inputs of the month are accepted; null = no deadline. */
+            LocalDate inputDeadline,
+            /** OPEN, DEADLINE_PASSED or CLOSED. */
+            String inputLock
     ) {}
 
     public record EventView(Long id, String eventType, String reason, LocalDate oldDate, LocalDate newDate,
