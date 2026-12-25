@@ -29,6 +29,28 @@ class PayslipGrossServiceTest {
         return l;
     }
 
+    private static PayslipLine line(long batchId, String matricule, String status,
+                                    String gross, String net, String contrib) {
+        PayslipLine l = line(batchId, matricule, status, gross);
+        l.setNetPay(new BigDecimal(net));
+        l.setTotalContributions(new BigDecimal(contrib));
+        return l;
+    }
+
+    @Test
+    void compute_sumsNetAndContributions_onTheSameDedupedPages() {
+        MonthGross g = PayslipGrossService.compute(
+                List.of(batch(1, "2026-12-01T10:00:00Z"), batch(2, "2026-12-02T10:00:00Z")),
+                List.of(line(1, "M1", "SUCCESS", "1000", "800", "90"),   // replaced by the newer batch
+                        line(2, "M1", "SUCCESS", "1100", "880", "99"),
+                        line(2, "M2", "SUCCESS", "2000", "1600", "180"),
+                        line(2, "M3", "FAILED", "5000", "4000", "450")));
+        assertThat(g.grossTotal()).isEqualByComparingTo("3100");
+        assertThat(g.netTotal()).isEqualByComparingTo("2480");
+        assertThat(g.contributionsTotal()).isEqualByComparingTo("279");
+        assertThat(g.employeeCount()).isEqualTo(2);
+    }
+
     @Test
     void sumsOnlySuccessPagesGross() {
         MonthGross g = PayslipGrossService.compute(

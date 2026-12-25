@@ -36,8 +36,10 @@ public class PayslipGrossService {
     private final PayslipBatchRepository batches;
     private final PayslipLineRepository lines;
 
-    /** @param grossTotal null when no SUCCESS page of the month has a gross salary */
-    public record MonthGross(BigDecimal grossTotal, int employeeCount, int batchCount) {}
+    /** @param grossTotal null when no SUCCESS page of the month has a gross salary;
+     *  netTotal / contributionsTotal: same kept pages, null when none carries the value. */
+    public record MonthGross(BigDecimal grossTotal, int employeeCount, int batchCount,
+                             BigDecimal netTotal, BigDecimal contributionsTotal) {}
 
     @Transactional(readOnly = true)
     public MonthGross monthGross(Long paysId, int year, int month) {
@@ -45,7 +47,7 @@ public class PayslipGrossService {
         // batches live in payslip_batches_archive and never count.
         List<PayslipBatch> found = batches.findByPaysIdAndPeriodYearAndPeriodMonth(paysId, year, month)
                 .stream().toList();
-        if (found.isEmpty()) return new MonthGross(null, 0, 0);
+        if (found.isEmpty()) return new MonthGross(null, 0, 0, null, null);
         List<PayslipLine> rows = lines.findByBatchIdInOrderByBatchIdAscPageNumberAsc(
                 found.stream().map(PayslipBatch::getId).toList());
         return compute(found, rows);
@@ -72,10 +74,16 @@ public class PayslipGrossService {
                 byMatricule.put(m, l);
             }
         }
-        BigDecimal total = null;
+        BigDecimal total = null, net = null, contrib = null;
         for (PayslipLine l : byMatricule.values()) {
-            total = total == null ? l.getGrossSalary() : total.add(l.getGrossSalary());
+            total = add(total, l.getGrossSalary());
+            net = add(net, l.getNetPay());
+            contrib = add(contrib, l.getTotalContributions());
         }
-        return new MonthGross(total, byMatricule.size(), found.size());
+        return new MonthGross(total, byMatricule.size(), found.size(), net, contrib);
+    }
+
+    private static BigDecimal add(BigDecimal a, BigDecimal b) {
+        return b == null ? a : a == null ? b : a.add(b);
     }
 }
