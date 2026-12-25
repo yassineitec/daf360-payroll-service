@@ -51,6 +51,7 @@ class SalaryAdvanceServiceTest {
     @Mock HrAdvanceClient                    hr;
     @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
     @Mock com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
+    @Mock com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfigRepository configRepo;
 
     @InjectMocks SalaryAdvanceService service;
 
@@ -129,12 +130,102 @@ class SalaryAdvanceServiceTest {
     void eligibility_listsEveryBlockerAtOnce() {
         when(hr.employee(EMPLOYEE)).thenReturn(Optional.of(facts(true, LocalDate.now().minusMonths(1), true)));
         when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(policy()));
-        when(advanceRepo.existsByProfileUserIdAndStatusIn(EMPLOYEE, SalaryAdvanceStatus.OPEN)).thenReturn(true);
+        when(advanceRepo.existsByProfileUserIdAndStatusIn(eq(EMPLOYEE), anyCollection())).thenReturn(true);
 
         Eligibility e = service.eligibility(EMPLOYEE);
 
         assertThat(e.eligible()).isFalse();
-        assertThat(e.blockers()).containsExactlyInAnyOrder("SENIORITY", "OPEN_ADVANCE", "OFFBOARDING");
+        assertThat(e.blockers()).containsExactlyInAnyOrder("SENIORITY", "PENDING_ADVANCE", "OFFBOARDING");
+    }
+
+    // ── Plafond des retenues : 40 % du net ──────────────────────────────────
+
+    /** Net 1 500, avance accordée de 2 000 sur 2 mois à partir du mois courant (1 000 / mois). */
+    private void netAndRunningAdvance(String net) {
+        com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig cfg =
+                new com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig();
+        cfg.setCurrentNetSalary(new BigDecimal(net));
+        when(configRepo.findByProfileUserId(EMPLOYEE)).thenReturn(Optional.of(cfg));
+        SalaryAdvance running = advance(SalaryAdvanceStatus.REPAYING);
+        running.setId(3L);
+        running.setAmount(new BigDecimal("2000"));
+        running.setInstallments(2);
+        when(advanceRepo.findByProfileUserIdOrderByCreatedAtDesc(EMPLOYEE)).thenReturn(List.of(running));
+        when(installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(3L)).thenReturn(
+                SalaryAdvanceService.buildSchedule(3L, new BigDecimal("2000"), 2, YearMonth.now()));
+    }
+
+    @Test
+    void eligibility_runningAdvance_noLongerBlocks_andReportsTheCeiling() {
+        eligibleEmployee();
+        netAndRunningAdvance("1500");
+
+        Eligibility e = service.eligibility(EMPLOYEE);
+
+        assertThat(e.eligible()).isTrue();
+        assertThat(e.maxMonthlyDeduction()).isEqualByComparingTo("600");
+        assertThat(e.plannedDeductions()).extracting(MonthAmount::amount)
+                .usingComparatorForType(BigDecimal::compareTo, BigDecimal.class)
+                .containsExactly(new BigDecimal("1000"), new BigDecimal("1000"));
+    }
+
+    @Test
+    void submit_aboveFortyPercentOfNet_isRefused() {
+        eligibleEmployee();
+        netAndRunningAdvance("1500");
+
+        // 500 en un mois, le mois courant : 1 000 + 500 = 1 500 > 600.
+        assertThatThrownBy(() -> service.submit(
+                new SubmitRequest(new BigDecimal("500"), 1, LocalDate.now(), null), EMPLOYEE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("40 %")
+                .hasMessageContaining("Mensualité possible ce mois-là : 0");
+        verify(advanceRepo, never()).save(any());
+    }
+
+    @Test
+    void submit_countryPercentage_isUsed() {
+        SalaryAdvancePolicy p = policy();
+        p.setMaxDeductionPct(new BigDecimal("80"));
+        when(hr.employee(EMPLOYEE)).thenReturn(Optional.of(facts(true, LocalDate.now().minusYears(2), false)));
+        when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(p));
+        netAndRunningAdvance("1500");
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // 80 % de 1 500 = 1 200 : 1 000 déjà retenus + 200 passe ; 201 ne passerait pas.
+        AdvanceDto dto = service.submit(new SubmitRequest(new BigDecimal("200"), 1, LocalDate.now(), null), EMPLOYEE);
+
+        assertThat(dto.status()).isEqualTo(SalaryAdvanceStatus.PENDING_FINANCE);
+        assertThatThrownBy(() -> service.submit(
+                new SubmitRequest(new BigDecimal("201"), 1, LocalDate.now(), null), EMPLOYEE))
+                .hasMessageContaining("Maximum autorisé : 80 %");
+    }
+
+    @Test
+    void submit_noCountryLimit_isNotChecked() {
+        SalaryAdvancePolicy p = policy();
+        p.setMaxDeductionPct(null);
+        when(hr.employee(EMPLOYEE)).thenReturn(Optional.of(facts(true, LocalDate.now().minusYears(2), false)));
+        when(policyRepo.findByPaysId(PAYS)).thenReturn(Optional.of(p));
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AdvanceDto dto = service.submit(new SubmitRequest(new BigDecimal("5000"), 1, LocalDate.now(), null), EMPLOYEE);
+
+        assertThat(dto.status()).isEqualTo(SalaryAdvanceStatus.PENDING_FINANCE);
+        verifyNoInteractions(configRepo);
+    }
+
+    @Test
+    void submit_afterTheRunningAdvanceEnds_isAccepted() {
+        eligibleEmployee();
+        netAndRunningAdvance("1500");
+        when(advanceRepo.save(any(SalaryAdvance.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // Dans 2 mois, l'avance en cours est soldée : 600 tient pile dans les 40 %.
+        AdvanceDto dto = service.submit(new SubmitRequest(new BigDecimal("600"), 1,
+                YearMonth.now().plusMonths(2).atDay(1), null), EMPLOYEE);
+
+        assertThat(dto.status()).isEqualTo(SalaryAdvanceStatus.PENDING_FINANCE);
     }
 
     // ── 5–6. Submit ──────────────────────────────────────────────────────────
@@ -316,5 +407,26 @@ class SalaryAdvanceServiceTest {
         assertThat(h.get(1).getNotes()).isEqualTo("Accordé");
         assertThat(h.get(4).getNotes()).startsWith("Retenue sur paie");
         verifyNoInteractions(historyRepo);                       // rebuilt, never written
+    }
+
+    @Test
+    void contractOnlyWhenRepaidOverMoreThanOneMonth() {
+        SalaryAdvancePolicy required = new SalaryAdvancePolicy();
+        required.setRequireSignedContract(true);
+        SalaryAdvancePolicy optional = new SalaryAdvancePolicy();
+        optional.setRequireSignedContract(false);
+
+        SalaryAdvance oneMonth = new SalaryAdvance();
+        oneMonth.setInstallments(1);
+        SalaryAdvance threeMonths = new SalaryAdvance();
+        threeMonths.setInstallments(3);
+
+        assertThat(SalaryAdvanceService.needsContract(oneMonth)).isFalse();
+        assertThat(SalaryAdvanceService.needsContract(threeMonths)).isTrue();
+        // Un mois : jamais de contrat exigé, même si le pays l'exige.
+        assertThat(SalaryAdvanceService.signedContractRequired(oneMonth, required)).isFalse();
+        assertThat(SalaryAdvanceService.signedContractRequired(threeMonths, required)).isTrue();
+        assertThat(SalaryAdvanceService.signedContractRequired(threeMonths, null)).isTrue();
+        assertThat(SalaryAdvanceService.signedContractRequired(threeMonths, optional)).isFalse();
     }
 }

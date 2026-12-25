@@ -50,6 +50,13 @@ public class SalaryAdvancePolicy {
     @Column(name = "require_signed_contract", nullable = false)
     private Boolean requireSignedContract = true;
 
+    /**
+     * Total des retenues d'avance d'un mois, au plus ce % du salaire net (V46). NULL = pas de
+     * limite. 40 pour une règle créée depuis l'admin.
+     */
+    @Column(name = "max_deduction_pct")
+    private BigDecimal maxDeductionPct = new BigDecimal("40");
+
     @Column(name = "updated_by")
     private Long updatedBy;
 

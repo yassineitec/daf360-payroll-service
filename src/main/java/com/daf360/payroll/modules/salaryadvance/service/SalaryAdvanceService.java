@@ -1,5 +1,7 @@
 package com.daf360.payroll.modules.salaryadvance.service;
 
+import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig;
+import com.daf360.payroll.modules.employeeconfig.repository.EmployeePayrollConfigRepository;
 import com.daf360.payroll.modules.ref.repository.UsersRefRepository;
 import com.daf360.payroll.modules.ref.service.UserContextService;
 import com.daf360.payroll.modules.salaryadvance.client.HrAdvanceClient;
@@ -80,6 +82,8 @@ public class SalaryAdvanceService {
     /** Changes to the advance rules, for their « Historique » (payroll_config_history). */
     private final com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory;
     private final com.daf360.payroll.modules.confighistory.ConfigHistoryService  configHistoryReader;
+    /** Net salary of the employee, for the 40 % ceiling on monthly deductions. */
+    private final EmployeePayrollConfigRepository configRepo;
 
     public SalaryAdvanceService(SalaryAdvanceRepository advanceRepo,
                                 SalaryAdvanceInstallmentRepository installmentRepo,
@@ -89,7 +93,9 @@ public class SalaryAdvanceService {
                                 UserContextService userContext,
                                 HrAdvanceClient hr,
                                 com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder configHistory,
-                                com.daf360.payroll.modules.confighistory.ConfigHistoryService configHistoryReader) {
+                                com.daf360.payroll.modules.confighistory.ConfigHistoryService configHistoryReader,
+                                EmployeePayrollConfigRepository configRepo) {
+        this.configRepo = configRepo;
         this.configHistory = configHistory;
         this.configHistoryReader = configHistoryReader;
         this.advanceRepo = advanceRepo;
@@ -133,6 +139,14 @@ public class SalaryAdvanceService {
             throw new IllegalArgumentException("La date souhaitée doit être entre aujourd'hui et "
                     + today.plusMonths(MAX_AVAILABILITY_MONTHS_AHEAD).format(FR_DATE));
         }
+
+        // 40 % du net : on suppose le remboursement à partir du mois de la date souhaitée (le DAF
+        // fixe le vrai premier mois à l'approbation, où la règle est vérifiée à nouveau).
+        YearMonth wanted = YearMonth.from(req.availabilityDate());
+        YearMonth current = currentMonth(ev.facts());
+        checkDeductionLimit(callerId, null,
+                buildSchedule(null, amount, installments, wanted.isBefore(current) ? current : wanted),
+                policy.getCurrency(), policy.getMaxDeductionPct());
 
         boolean aboveThreshold = policy.getDirectorThreshold() != null
                 && amount.compareTo(policy.getDirectorThreshold()) > 0;
@@ -245,13 +259,18 @@ public class SalaryAdvanceService {
         if (first.isBefore(YearMonth.from(req.effectiveDate()))) {
             throw new IllegalArgumentException("Le prélèvement ne peut pas commencer avant le mois de la date d'effet");
         }
+        // Même plafond (% du net du pays) qu'à la demande, avec les montants et mois accordés.
+        checkDeductionLimit(a.getProfileUserId(), a.getId(),
+                buildSchedule(a.getId(), granted, installments, first), a.getCurrency(),
+                policy == null ? null : policy.getMaxDeductionPct());
 
         a.setAmount(granted);
         a.setInstallments(installments);
         a.setEffectiveDate(req.effectiveDate());
         a.setFirstDeductionMonth(first.atDay(1));
         a.setOutstandingAmount(granted);
-        a.setContractStatus(ContractStatus.TO_SIGN);
+        // Remboursée en un seul mois : pas de contrat de dette (ni à générer, ni à signer).
+        a.setContractStatus(needsContract(a) ? ContractStatus.TO_SIGN : null);
         stampFinance(a, callerId, req.notes());
 
         installmentRepo.saveAll(buildSchedule(a.getId(), granted, installments, first));
@@ -259,7 +278,8 @@ public class SalaryAdvanceService {
         String terms = "Accordée : " + granted.toPlainString() + " " + a.getCurrency()
                 + " en " + installments + " mensualité(s) de " + monthlyAmount(granted, installments).toPlainString()
                 + ", date d'effet " + req.effectiveDate().format(FR_DATE)
-                + ", prélèvement à partir de " + monthLabel(first);
+                + ", prélèvement à partir de " + monthLabel(first)
+                + (needsContract(a) ? "" : " — sans contrat de dette (remboursement en un seul mois)");
         return move(a, SalaryAdvanceStatus.APPROVED, callerId, join(terms, trimToNull(req.notes())), "SALARY_ADVANCE_APPROVED");
     }
 
@@ -280,6 +300,9 @@ public class SalaryAdvanceService {
         assertNotOwn(a, callerId);
         requireStatus(a, "Le contrat n'est généré que pour une avance accordée",
                 SalaryAdvanceStatus.APPROVED, SalaryAdvanceStatus.REPAYING);
+        if (!needsContract(a)) {
+            throw new IllegalStateException("Pas de contrat de dette pour une avance remboursée en un seul mois");
+        }
         if (a.getContractStatus() == ContractStatus.SIGNED) {
             throw new IllegalStateException("Le contrat signé est déjà archivé");
         }
@@ -313,6 +336,9 @@ public class SalaryAdvanceService {
         assertNotOwn(a, callerId);
         requireStatus(a, "Le contrat signé ne se dépose que pour une avance accordée",
                 SalaryAdvanceStatus.APPROVED, SalaryAdvanceStatus.REPAYING, SalaryAdvanceStatus.REPAID);
+        if (!needsContract(a)) {
+            throw new IllegalStateException("Pas de contrat de dette pour une avance remboursée en un seul mois");
+        }
         if (a.getContractStatus() == ContractStatus.SIGNED) {
             throw new IllegalStateException("Le contrat signé est déjà archivé");
         }
@@ -387,7 +413,7 @@ public class SalaryAdvanceService {
         requireStatus(a, "Cette avance n'est pas en attente de versement", SalaryAdvanceStatus.APPROVED);
 
         SalaryAdvancePolicy policy = policyRepo.findByPaysId(a.getPaysId()).orElse(null);
-        boolean contractRequired = policy == null || !Boolean.FALSE.equals(policy.getRequireSignedContract());
+        boolean contractRequired = signedContractRequired(a, policy);
         if (contractRequired && a.getContractStatus() != ContractStatus.SIGNED) {
             throw new IllegalStateException("Le contrat de dette signé et légalisé doit être déposé avant le versement");
         }
@@ -460,6 +486,50 @@ public class SalaryAdvanceService {
         return rows;
     }
 
+    /**
+     * « À verser » export: the advances granted but not paid out yet (in scope), with the
+     * instalments their schedule — built at approval — plans from {@code from} to {@code to}
+     * (months, inclusive), sorted by month then collaborator. Same row shape as
+     * {@link #deductions}, matricules from RH. {@code ids} (optional) keeps the rows the screen
+     * shows after its search and filters. An advance with no line in the period is left out.
+     */
+    @Transactional(readOnly = true)
+    public List<DeductionRowDto> toDisburseRepayments(YearMonth month, Collection<Long> ids) {
+        return toDisburseRepayments(month, month, ids);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DeductionRowDto> toDisburseRepayments(YearMonth from, YearMonth to, Collection<Long> ids) {
+        if (to.isBefore(from)) { YearMonth swap = from; from = to; to = swap; }
+        Set<Long> wanted = ids == null ? Set.of() : new HashSet<>(ids);
+        List<SalaryAdvance> queue = queue(SalaryAdvanceStatus.APPROVED).stream()
+                .filter(a -> wanted.isEmpty() || wanted.contains(a.getId()))
+                .sorted(Comparator.comparing(SalaryAdvance::getProfileUserId))
+                .toList();
+        if (queue.isEmpty()) return List.of();
+
+        Set<Long> userIds = queue.stream().map(SalaryAdvance::getProfileUserId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, EmployeeFacts> facts = hr.employees(userIds);
+        Map<Long, String> names = names(userIds);
+
+        List<DeductionRowDto> rows = new ArrayList<>();
+        for (SalaryAdvance a : queue) {
+            EmployeeFacts f = facts.get(a.getProfileUserId());
+            for (SalaryAdvanceInstallment i : installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(a.getId())) {
+                if (i.period() == null || i.period().isBefore(from) || i.period().isAfter(to)) continue;
+                rows.add(new DeductionRowDto(
+                        i.getId(), a.getId(), a.getProfileUserId(),
+                        names.getOrDefault(a.getProfileUserId(), f == null ? null : f.fullName()),
+                        f == null ? null : f.payrollMatricule(),
+                        a.getPaysId(), i.period().toString(), i.getSeq(), a.getInstallments(),
+                        i.getAmount(), a.getCurrency(), i.getStatus(), a.getAmount()));
+            }
+        }
+        rows.sort(Comparator.comparing(DeductionRowDto::month)); // stable : collaborateur ensuite
+        return rows;
+    }
+
     /** The payslip carried these lines. Closes every advance whose last line this was. */
     public int markDeducted(InstallmentActionRequest req, Long callerId) {
         return settle(req, InstallmentStatus.DEDUCTED, callerId, false);
@@ -524,6 +594,8 @@ public class SalaryAdvanceService {
         p.setIsActive(dto.isActive());
         p.setDirectorThreshold(dto.directorThreshold() == null ? null : dto.directorThreshold().setScale(3, RoundingMode.HALF_UP));
         if (dto.requireSignedContract() != null) p.setRequireSignedContract(dto.requireSignedContract());
+        // Null = pas de limite (champ vidé dans l'admin).
+        p.setMaxDeductionPct(dto.maxDeductionPct() == null ? null : dto.maxDeductionPct().setScale(2, RoundingMode.HALF_UP));
         p.setUpdatedBy(callerId);
         SalaryAdvancePolicy saved = policyRepo.save(p);
         configHistory.record(com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.ADVANCE_POLICY, paysId, paysId, saved.getCurrency(),
@@ -563,6 +635,7 @@ public class SalaryAdvanceService {
         m.put("isActive",              com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getIsActive()));
         m.put("directorThreshold",     com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.num(p.getDirectorThreshold()));
         m.put("requireSignedContract", com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.str(p.getRequireSignedContract()));
+        m.put("maxDeductionPct",       com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder.num(p.getMaxDeductionPct()));
         return m;
     }
 
@@ -575,13 +648,15 @@ public class SalaryAdvanceService {
         List<String> blockers = new ArrayList<>();
         Optional<EmployeeFacts> found = hr.employee(callerId);
         if (found.isEmpty()) {
-            return new Evaluation(new Eligibility(false, List.of("NO_PROFILE"), null, null, null, null), null, null);
+            return new Evaluation(new Eligibility(false, List.of("NO_PROFILE"), null, null, null, null,
+                    null, null, null, List.of()), null, null);
         }
         EmployeeFacts f = found.get();
         SalaryAdvancePolicy policy = f.paysId() == null ? null
                 : policyRepo.findByPaysId(f.paysId()).filter(p -> Boolean.TRUE.equals(p.getIsActive())).orElse(null);
         if (policy == null) {
-            return new Evaluation(new Eligibility(false, List.of("NO_POLICY"), null, null, null, f.currentMonth()), f, null);
+            return new Evaluation(new Eligibility(false, List.of("NO_POLICY"), null, null, null, f.currentMonth(),
+                    null, null, null, List.of()), f, null);
         }
 
         if (!f.active()) blockers.add("NOT_ACTIVE");
@@ -591,11 +666,105 @@ public class SalaryAdvanceService {
                 blockers.add("SENIORITY");
             }
         }
-        if (advanceRepo.existsByProfileUserIdAndStatusIn(callerId, SalaryAdvanceStatus.OPEN)) blockers.add("OPEN_ADVANCE");
+        // Une avance accordée ou en remboursement ne bloque plus : la règle des 40 % du net
+        // (checkDeductionLimit) décide mois par mois. Une demande pas encore décidée bloque,
+        // sinon plusieurs demandes passeraient chacune les 40 % séparément.
+        if (advanceRepo.existsByProfileUserIdAndStatusIn(callerId, PENDING_STATUSES)) blockers.add("PENDING_ADVANCE");
         if (f.offboardingInProgress()) blockers.add("OFFBOARDING");
 
+        BigDecimal net = policy.getMaxDeductionPct() == null ? null : netSalary(callerId);
+        YearMonth current = currentMonth(f);
+        List<MonthAmount> planned = plannedDeductions(callerId, null).entrySet().stream()
+                .filter(e -> !e.getKey().isBefore(current))
+                .map(e -> new MonthAmount(e.getKey().toString(), e.getValue()))
+                .toList();
         return new Evaluation(new Eligibility(blockers.isEmpty(), blockers, policy.getCurrency(),
-                policy.getMaxInstallments(), policy.getMinSeniorityMonths(), f.currentMonth()), f, policy);
+                policy.getMaxInstallments(), policy.getMinSeniorityMonths(), f.currentMonth(),
+                net, policy.getMaxDeductionPct(),
+                net == null ? null : maxMonthlyDeduction(net, policy.getMaxDeductionPct()), planned), f, policy);
+    }
+
+    // ── Plafond des retenues : % du net, par pays (V46) ─────────────────────
+
+    private static final Set<SalaryAdvanceStatus> PENDING_STATUSES =
+            Set.of(SalaryAdvanceStatus.PENDING_DIRECTOR, SalaryAdvanceStatus.PENDING_FINANCE);
+
+    /** Retenues d'avance maximum d'un mois : {@code pct} % du net ; null si pas de limite. */
+    static BigDecimal maxMonthlyDeduction(BigDecimal net, BigDecimal pct) {
+        if (net == null || pct == null) return null;
+        return net.multiply(pct).divide(BigDecimal.valueOf(100), 3, RoundingMode.DOWN);
+    }
+
+    /** Net enregistré dans la configuration de paie ; null si inconnu (la règle ne s'applique pas). */
+    private BigDecimal netSalary(Long userId) {
+        return configRepo.findByProfileUserId(userId)
+                .map(EmployeePayrollConfig::getCurrentNetSalary)
+                .filter(n -> n.signum() > 0)
+                .orElse(null);
+    }
+
+    private static YearMonth currentMonth(EmployeeFacts f) {
+        try {
+            return f.currentMonth() == null ? YearMonth.now() : YearMonth.parse(f.currentMonth());
+        } catch (DateTimeParseException e) {
+            return YearMonth.now();
+        }
+    }
+
+    /** Mensualités PRÉVUES des avances accordées ou en remboursement, par mois ; {@code excludeId} = l'avance en cours d'approbation. */
+    private Map<YearMonth, BigDecimal> plannedDeductions(Long userId, Long excludeId) {
+        Map<YearMonth, BigDecimal> byMonth = new TreeMap<>();
+        for (SalaryAdvance a : advanceRepo.findByProfileUserIdOrderByCreatedAtDesc(userId)) {
+            if (Objects.equals(a.getId(), excludeId)) continue;
+            if (a.getStatus() != SalaryAdvanceStatus.APPROVED && a.getStatus() != SalaryAdvanceStatus.REPAYING) continue;
+            for (SalaryAdvanceInstallment i : installmentRepo.findBySalaryAdvanceIdOrderBySeqAsc(a.getId())) {
+                if (i.getStatus() == InstallmentStatus.PLANNED) byMonth.merge(i.period(), i.getAmount(), BigDecimal::add);
+            }
+        }
+        return byMonth;
+    }
+
+    /**
+     * Refuse si un mois de {@code schedule} ferait retenir plus de {@code pct} % du net, avec les
+     * avances déjà accordées. Pas de limite pour le pays ou net inconnu : pas de contrôle, le DAF juge.
+     */
+    private void checkDeductionLimit(Long userId, Long excludeId, List<SalaryAdvanceInstallment> schedule,
+                                     String currency, BigDecimal pct) {
+        if (pct == null) return;
+        BigDecimal net = netSalary(userId);
+        if (net == null) return;
+        BigDecimal max = maxMonthlyDeduction(net, pct);
+        Map<YearMonth, BigDecimal> planned = plannedDeductions(userId, excludeId);
+        for (SalaryAdvanceInstallment line : schedule) {
+            BigDecimal already = planned.getOrDefault(line.period(), BigDecimal.ZERO);
+            BigDecimal total = already.add(line.getAmount());
+            if (total.compareTo(max) > 0) {
+                BigDecimal room = max.subtract(already).max(BigDecimal.ZERO);
+                long share = total.multiply(BigDecimal.valueOf(100)).divide(net, 0, RoundingMode.HALF_UP).longValue();
+                throw new IllegalArgumentException("Retenues de " + monthLabel(line.period()) + " : "
+                        + plain(total) + " " + currency + ", soit " + pct + " % du net (" + plain(net) + " " + currency
+                        + "). Maximum autorisé : " + plain(pct) + " %, soit " + plain(max) + " " + currency
+                        + (already.signum() > 0 ? " — déjà " + plain(already) + " " + currency + " retenus ce mois-là" : "")
+                        + ". Mensualité possible ce mois-là : " + plain(room) + " " + currency
+                        + ". Réduisez le montant ou étalez le remboursement sur plus de mois.");
+            }
+        }
+    }
+
+    private static String plain(BigDecimal v) {
+        return v.stripTrailingZeros().toPlainString();
+    }
+
+    // ── Contrat de dette ────────────────────────────────────────────────────
+
+    /** Un contrat de dette n'existe que pour un remboursement sur plus d'un mois. */
+    static boolean needsContract(SalaryAdvance a) {
+        return a.getInstallments() != null && a.getInstallments() > 1;
+    }
+
+    /** Versement bloqué jusqu'au contrat signé : règle du pays, et seulement s'il y a un contrat. */
+    static boolean signedContractRequired(SalaryAdvance a, SalaryAdvancePolicy policy) {
+        return needsContract(a) && (policy == null || !Boolean.FALSE.equals(policy.getRequireSignedContract()));
     }
 
     // ── Schedule ────────────────────────────────────────────────────────────
@@ -945,7 +1114,7 @@ public class SalaryAdvanceService {
                 a.getRequestedAvailabilityDate(), a.getEffectiveDate(),
                 a.getReason(), a.getStatus(),
                 policy == null ? null : policy.getDirectorThreshold(),
-                policy == null || !Boolean.FALSE.equals(policy.getRequireSignedContract()),
+                signedContractRequired(a, policy),
                 names.get(a.getDirectorDecidedBy()), a.getDirectorDecidedAt(), a.getDirectorNotes(),
                 names.get(a.getFinanceDecidedBy()), a.getFinanceDecidedAt(), a.getFinanceNotes(),
                 a.getContractStatus(), a.getContractDocumentId() != null, a.getContractGeneratedAt(),
@@ -964,6 +1133,7 @@ public class SalaryAdvanceService {
     private PolicyDto toPolicyDto(SalaryAdvancePolicy p) {
         return new PolicyDto(p.getPaysId(), p.getCurrency(), p.getMaxInstallments(), p.getMinSeniorityMonths(),
                 p.getIsActive(), p.getDirectorThreshold(), !Boolean.FALSE.equals(p.getRequireSignedContract()),
+                p.getMaxDeductionPct(),
                 p.getUpdatedAt() != null ? p.getUpdatedAt() : p.getCreatedAt());
     }
 

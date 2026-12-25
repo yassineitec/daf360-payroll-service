@@ -124,6 +124,8 @@ public class SalaryAdvanceController {
     public AdvanceDto approve(@PathVariable Long id, @Valid @RequestBody ApproveRequest request) {
         Long caller = caller();
         AdvanceDto approved = service.approve(id, request, caller);
+        // Remboursée en un seul mois : pas de contrat de dette à générer.
+        if (approved.installments() == null || approved.installments() <= 1) return approved;
         // The grant is committed at this point. Whatever goes wrong with the contract, the
         // answer must be the approval: an error here made the DAF click again and get
         // « n'attend pas de décision du DAF (statut = APPROVED) » (TC-12). The page then
@@ -183,6 +185,42 @@ public class SalaryAdvanceController {
     @PreAuthorize(PAYROLL)
     public List<AdvanceDto> toDisburse() {
         return service.listToDisburse();
+    }
+
+    /**
+     * « À verser » as Excel for a period of months ({@code from}..{@code to}, inclusive; the
+     * older {@code month} = one month): per advance granted but not paid out yet, the
+     * collaborator, their matricule and each repayment planned in the period. {@code ids} = the
+     * rows the screen shows (search and filters applied); absent = the whole queue.
+     */
+    @GetMapping("/to-disburse/export")
+    @PreAuthorize(PAYROLL)
+    public ResponseEntity<byte[]> exportToDisburse(@RequestParam(required = false) String month,
+                                                   @RequestParam(required = false) String from,
+                                                   @RequestParam(required = false) String to,
+                                                   @RequestParam(required = false) List<Long> ids) {
+        String first = from != null ? from : month;
+        if (first == null) throw new IllegalArgumentException("Période d'export manquante (from / to)");
+        YearMonth start = parseMonth(first);
+        YearMonth end = to != null ? parseMonth(to) : start;
+        if (end.isBefore(start)) { YearMonth swap = start; start = end; end = swap; }
+        List<List<Object>> rows = new java.util.ArrayList<>();
+        for (DeductionRowDto row : service.toDisburseRepayments(start, end, ids)) {
+            rows.add(java.util.Arrays.asList(
+                    row.payrollMatricule(), row.employeeName(), row.month(),
+                    row.seq() + "/" + row.installmentsTotal(),
+                    row.amount() == null ? null : row.amount().setScale(3, java.math.RoundingMode.HALF_UP),
+                    row.currency(),
+                    row.outstandingAmount() == null ? null : row.outstandingAmount().setScale(3, java.math.RoundingMode.HALF_UP),
+                    row.salaryAdvanceId()));
+        }
+        byte[] bytes = com.daf360.payroll.common.export.XlsxExport.write(List.of(
+                new com.daf360.payroll.common.export.XlsxExport.SheetData("Avances à verser",
+                        List.of("Matricule", "Collaborateur", "Mois", "Mensualité", "Remboursement",
+                                "Devise", "Montant avance", "Avance"),
+                        rows)));
+        String period = start.equals(end) ? start.toString() : start + "_" + end;
+        return com.daf360.payroll.common.export.XlsxExport.attachment(bytes, "avances-a-verser-" + period + ".xlsx");
     }
 
     @PostMapping("/{id}/disburse")
@@ -279,6 +317,40 @@ public class SalaryAdvanceController {
             @RequestBody(required = false) PolicyHistoryExportRequest req,
             @RequestParam(required = false) String lang) {
         return service.exportPolicyHistory(paysId, req == null ? null : req.rows(), lang);
+    }
+
+    /**
+     * Excel « ce que l'écran montre » des onglets Retenues et Suivi : en-têtes et lignes déjà
+     * filtrées et libellées par le front (langue de l'utilisateur). {@code decimalColumns} =
+     * index des colonnes montant, écrites en vrais nombres à 3 décimales.
+     */
+    public record TableExportRequest(@jakarta.validation.constraints.NotBlank String fileName,
+                                     String sheetName,
+                                     @jakarta.validation.constraints.NotEmpty List<String> headers,
+                                     List<List<Object>> rows,
+                                     List<Integer> decimalColumns) {}
+
+    @PostMapping("/export.xlsx")
+    @PreAuthorize(PAYROLL)
+    public ResponseEntity<byte[]> exportTable(@Valid @RequestBody TableExportRequest req) {
+        java.util.Set<Integer> decimals = req.decimalColumns() == null ? java.util.Set.of() : java.util.Set.copyOf(req.decimalColumns());
+        List<List<Object>> rows = new java.util.ArrayList<>();
+        for (List<Object> in : req.rows() == null ? List.<List<Object>>of() : req.rows()) {
+            List<Object> out = new java.util.ArrayList<>(in.size());
+            for (int c = 0; c < in.size(); c++) {
+                Object v = in.get(c);
+                if (v instanceof Number n && decimals.contains(c)) {
+                    v = new java.math.BigDecimal(n.toString()).setScale(3, java.math.RoundingMode.HALF_UP);
+                }
+                out.add(v);
+            }
+            rows.add(out);
+        }
+        String sheet = req.sheetName() == null || req.sheetName().isBlank() ? "Export" : req.sheetName();
+        byte[] bytes = com.daf360.payroll.common.export.XlsxExport.write(List.of(
+                new com.daf360.payroll.common.export.XlsxExport.SheetData(sheet, req.headers(), rows)));
+        String name = req.fileName().replaceAll("[^\\p{L}\\p{N}._-]+", "_");
+        return com.daf360.payroll.common.export.XlsxExport.attachment(bytes, name.endsWith(".xlsx") ? name : name + ".xlsx");
     }
 
     // ── Shared ──────────────────────────────────────────────────────────────

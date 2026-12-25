@@ -20,13 +20,15 @@ public class PayslipBatchAudit {
     public static final String REPLACE = "REPLACE";
     public static final String RESTORE = "RESTORE";
     public static final String ARCHIVE = "ARCHIVE";
+    public static final String DELETE = "DELETE";
+    public static final String UNDELETE = "UNDELETE";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** Le lot en cours du mois après l'action. */
-    @Column(name = "batch_id", nullable = false)
+    /** Le lot en cours du mois après l'action ; null pour DELETE (V35). */
+    @Column(name = "batch_id")
     private Long batchId;
 
     @Column(name = "pays_id", nullable = false)
@@ -38,11 +40,11 @@ public class PayslipBatchAudit {
     @Column(name = "period_month", nullable = false)
     private Integer periodMonth;
 
-    /** CREATE | REPLACE | RESTORE | ARCHIVE. */
+    /** CREATE | REPLACE | RESTORE | ARCHIVE | DELETE | UNDELETE. */
     @Column(name = "action", nullable = false, length = 20)
     private String action;
 
-    /** Le lot qui sort (null pour CREATE). */
+    /** Le lot qui sort, ou le lot supprimé (DELETE) / remis parmi les remplacés (UNDELETE). */
     @Column(name = "replaced_batch_id")
     private Long replacedBatchId;
 
