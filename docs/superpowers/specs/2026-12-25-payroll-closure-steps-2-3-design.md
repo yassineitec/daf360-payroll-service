@@ -79,8 +79,8 @@ Front : la fenêtre « Clôturer » charge la liste et l'affiche (icônes OK / a
 - RH :
   - `InternalSalaryAdvanceController.notify` accepte aussi les codes `PAYROLL_PERIOD_*` / `PAYROLL_CLOSING_*` avec un nouveau `NotificationEntityType.PAYROLL_PERIOD` ;
   - migration db-rh : types d'événement + règles globales (pays NULL) in-app + e-mail, destinataires `PERMISSION` = `PAYROLL_CLOSE_PERIOD` ; gabarits FR :
-    - rappel : titre « Clôture de paie {{month}} : {{daysLabel}} », corps « La paie de {{month}} doit être clôturée le {{targetDate}}. {{resultCount}} salarié(s) calculé(s). » (`daysLabel` = « dans 5 jours », « dans 2 jours », « aujourd'hui », calculé par la Paie) ;
-    - avis : « Paie {{month}} clôturée automatiquement » / « La paie de {{month}} a été clôturée automatiquement le {{closedAt}}. »
+    - rappel : titre « Clôture de paie {month} : {daysLabel} », corps « La paie de {month} doit être clôturée le {targetDate}. {resultCount} salarié(s) calculé(s). » (`daysLabel` = « dans 5 jours », « dans 2 jours », « aujourd'hui », calculé par la Paie) ;
+    - avis : « Paie {month} clôturée automatiquement » / « La paie de {month} a été clôturée automatiquement le {closedAt}. »
   - L'e-mail part seulement si `mail.enabled=true` côté RH (sinon journalisé).
 
 ## 4. D — Lien P&L
