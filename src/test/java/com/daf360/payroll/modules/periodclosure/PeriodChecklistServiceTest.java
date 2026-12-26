@@ -80,7 +80,7 @@ class PeriodChecklistServiceTest {
                 LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), 1, null));
         when(hrInputs.pending(any(), any(), any())).thenReturn(Optional.of(new HrPayrollInputsClient.PendingCounts(0, 0, 0)));
         when(installments.findPlannedFor(PAYS, 2026, 11)).thenReturn(List.of());
-        when(payslips.monthGross(PAYS, 2026, 11)).thenReturn(new PayslipGrossService.MonthGross(BigDecimal.TEN, 3, 1));
+        when(payslips.monthGross(PAYS, 2026, 11)).thenReturn(new PayslipGrossService.MonthGross(BigDecimal.TEN, 3, 1, null, null));
         when(users.findAllById(any())).thenAnswer(i -> ((Iterable<Long>) i.getArgument(0)) == null ? List.of()
                 : java.util.stream.StreamSupport.stream(((Iterable<Long>) i.getArgument(0)).spliterator(), false)
                     .map(id -> user(id, "Nom " + id)).toList());
@@ -160,7 +160,7 @@ class PeriodChecklistServiceTest {
     }
 
     @Test void noPayslipIsAnIssue() {
-        when(payslips.monthGross(PAYS, 2026, 11)).thenReturn(new PayslipGrossService.MonthGross(null, 0, 0));
+        when(payslips.monthGross(PAYS, 2026, 11)).thenReturn(new PayslipGrossService.MonthGross(null, 0, 0, null, null));
         Item i = item("PAYSLIPS_NOT_IMPORTED");
         assertThat(i.status()).isEqualTo("ISSUE");
         assertThat(i.count()).isZero();

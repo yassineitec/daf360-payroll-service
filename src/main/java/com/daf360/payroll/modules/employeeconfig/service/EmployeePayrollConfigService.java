@@ -8,6 +8,8 @@ import com.daf360.payroll.modules.employeeconfig.dto.CalculationFormValues;
 import com.daf360.payroll.modules.employeeconfig.dto.CalculateNetResponse;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigDto;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigHistoryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.UpsertEmployeePayrollConfigRequest;
 import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfig;
 import com.daf360.payroll.modules.employeeconfig.entity.EmployeePayrollConfigHistory;
@@ -26,6 +28,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -319,6 +322,95 @@ public class EmployeePayrollConfigService {
             }
         });
         return doUpsert(profileUserId, req, actingUserId, null);
+    }
+
+    /** Reason shown in the salary history for the salary agreed at hiring. */
+    static final String HIRING_REASON = "Salaire convenu à l'embauche";
+
+    /** What {@link #saveHiringSalary} would record — nothing saved. */
+    @Transactional(readOnly = true)
+    public HiringSalaryDto previewHiringSalary(Long profileUserId, HiringSalaryRequest req) {
+        return repo.findByProfileUserId(profileUserId).filter(EmployeePayrollConfigService::hasSalary)
+                .map(this::existingSalary)
+                .orElseGet(() -> hiringSalary(req, false));
+    }
+
+    /**
+     * Records the net agreed at hiring as the employee's FIRST salary. An existing salary is
+     * never touched: a change goes through {@link SalaryChangeRequestService}.
+     *
+     * <p>The gross is worked out as the offer costing did (full year, no benefit, no family) and
+     * not as {@link #calculateGross} does: that one spreads the tax over the months left in the
+     * hire year, so a December hire would get a lower gross than the one finance approved. The
+     * agreed net is stored as is, for the same reason. RH already holds it, so it is not pushed back.
+     */
+    @Transactional
+    public HiringSalaryDto saveHiringSalary(Long profileUserId, HiringSalaryRequest req, Long actingUserId) {
+        if (actingUserId == null) throw new IllegalArgumentException("Auteur de l'enregistrement inconnu.");
+        Optional<EmployeePayrollConfig> found = repo.findByProfileUserId(profileUserId);
+        if (found.filter(EmployeePayrollConfigService::hasSalary).isPresent()) return existingSalary(found.get());
+
+        HiringSalaryDto salary = hiringSalary(req, true);
+        OffsetDateTime now = OffsetDateTime.now();
+        EmployeePayrollConfig entity = found.orElseGet(() -> {
+            EmployeePayrollConfig created = new EmployeePayrollConfig();
+            created.setProfileUserId(profileUserId);
+            created.setCreatedAt(now);
+            return created;
+        });
+        EmployeeFamilyResolver.FamilySituation family = familyResolver.resolve(profileUserId, found.orElse(null));
+        if (family.fromHr()) {
+            entity.setIsMarried(family.married());
+            entity.setChildrenCount(family.childrenCount());
+        }
+        entity.setPaysId(req.paysId());
+        entity.setContractType(salary.contractType());
+        entity.setSelectedBenefitCodes(null);
+        entity.setCurrentGrossSalary(salary.grossSalary());
+        entity.setCurrentNetSalary(salary.netSalary());
+        entity.setInputCurrency(null);
+        entity.setInputAmountOriginal(null);
+        entity.setEffectiveDate(salary.effectiveDate());
+        entity.setUpdatedBy(actingUserId);
+        entity.setUpdatedAt(now);
+        repo.save(entity);
+
+        EmployeePayrollConfigHistory history = new EmployeePayrollConfigHistory();
+        history.setProfileUserId(profileUserId);
+        history.setPaysId(req.paysId());
+        history.setContractType(salary.contractType());
+        history.setCurrentGrossSalary(salary.grossSalary());
+        history.setCurrentNetSalary(salary.netSalary());
+        history.setReason(HIRING_REASON);
+        history.setChangedBy(actingUserId);
+        history.setChangedAt(now);
+        history.setEffectiveDate(salary.effectiveDate());
+        historyRepo.save(history);
+        return salary;
+    }
+
+    private static boolean hasSalary(EmployeePayrollConfig c) {
+        return c.getCurrentGrossSalary() != null;
+    }
+
+    private HiringSalaryDto existingSalary(EmployeePayrollConfig c) {
+        return new HiringSalaryDto(c.getCurrentNetSalary(), c.getCurrentGrossSalary(),
+                c.getPaysId() == null ? null : fxService.resolve(c.getPaysId()).currency(),
+                c.getContractType(), c.getEffectiveDate(), false, true);
+    }
+
+    private HiringSalaryDto hiringSalary(HiringSalaryRequest req, boolean saved) {
+        String contract = ContractTypeCodes.normalize(req.contractType());
+        ParameterSet ps = paramSetService.loadActiveEntity(req.paysId());   // no active rules → refused
+        requirePricedContract(req.paysId(), contract);
+        PayrollSimulatorService.PayrollResult r = simulatorService.computeFromNet(
+                req.netSalary(), ps, paramSetService.loadRates(ps.getId()), List.of(),
+                paramSetService.loadRubriques(ps.getId()), contract, WORKING_DAYS, null, null);
+        if (!r.convergenceOk()) {
+            throw new IllegalArgumentException("Le brut correspondant au net convenu n'a pas pu être calculé.");
+        }
+        return new HiringSalaryDto(req.netSalary(), r.baseGross().setScale(2, java.math.RoundingMode.HALF_UP),
+                fxService.resolve(req.paysId()).currency(), contract, req.effectiveDate(), saved, false);
     }
 
     /** Applies a change the country director approved — same code path as a save, no guard. */

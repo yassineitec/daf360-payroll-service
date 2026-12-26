@@ -94,6 +94,21 @@ public class RemunerationSimulationService {
                 breakdown(monthly, base, BigDecimal.ZERO), withBonuses);
     }
 
+    /**
+     * The base gross giving this net (working currency) in {@link #simulate}: same engine, same
+     * inputs, so the change submitted with it shows the net that was asked for.
+     */
+    public BigDecimal grossForNet(Long profileUserId, Long paysId, String contract, List<String> codes, BigDecimal net) {
+        PayrollSimulatorService.PayrollResult r = simulationService.compute(new SimulationRequest(
+                paysId, net, profileUserId, contract, null, codes,
+                null, null, null, null, null, null, SimulationMode.NET_TO_BRUT, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null)).result();
+        if (!r.convergenceOk()) {
+            throw new IllegalArgumentException("Le brut correspondant au net validé n'a pas pu être calculé.");
+        }
+        return r.baseGross().setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
     /** BRUT_TO_NET on a working-currency gross; family left to the RH file (profileUserId). */
     private static SimulationRequest request(Long paysId, Long profileUserId, String contract,
                                              List<String> codes, BigDecimal gross) {

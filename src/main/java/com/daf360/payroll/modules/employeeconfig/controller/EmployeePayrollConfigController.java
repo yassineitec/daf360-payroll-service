@@ -6,6 +6,8 @@ import com.daf360.payroll.modules.employeeconfig.dto.CalculateNetRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.CalculateNetResponse;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigDto;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigHistoryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.UpsertEmployeePayrollConfigRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.RemunerationSimulationDto;
 import com.daf360.payroll.modules.employeeconfig.dto.RemunerationSimulationRequest;
@@ -105,6 +107,17 @@ public class EmployeePayrollConfigController {
     public EmployeePayrollConfigDto upsert(@PathVariable Long profileUserId,
                                             @Valid @RequestBody UpsertEmployeePayrollConfigRequest req) {
         return service.upsert(profileUserId, req, userContext.currentUserId());
+    }
+
+    /** Salary agreed at hiring, for an employee who has none yet: {@code preview=true} (the
+     *  default) only works out the gross, {@code preview=false} records it as the first salary. */
+    @PostMapping("/{profileUserId}/hiring-salary")
+    @PreAuthorize("hasAuthority('" + PermissionCatalog.MANAGE_EMPLOYEE_CONFIG + "')")
+    public HiringSalaryDto hiringSalary(@PathVariable Long profileUserId,
+                                        @RequestParam(defaultValue = "true") boolean preview,
+                                        @Valid @RequestBody HiringSalaryRequest req) {
+        return preview ? service.previewHiringSalary(profileUserId, req)
+                : service.saveHiringSalary(profileUserId, req, userContext.currentUserId());
     }
 
     /** « Nouvelle rémunération » form: the simulation engine's breakdown (benefits, the

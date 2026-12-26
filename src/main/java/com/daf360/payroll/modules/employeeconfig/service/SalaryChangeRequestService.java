@@ -1,5 +1,7 @@
 package com.daf360.payroll.modules.employeeconfig.service;
 
+import com.daf360.payroll.modules.employeeconfig.dto.CdiConversionSalaryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.CdiConversionSalaryRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigDto;
 import com.daf360.payroll.modules.employeeconfig.dto.RemunerationSimulationDto;
 import com.daf360.payroll.modules.employeeconfig.dto.RemunerationSimulationRequest;
@@ -118,6 +120,27 @@ public class SalaryChangeRequestService {
         r.setSubmittedBy(callerId);
         r.setSubmittedAt(OffsetDateTime.now());
         return toDto(repo.save(r), current.contractType());
+    }
+
+    /**
+     * CIVP → CDI: submits the validated net salary as a change to CDI, with the employee's current
+     * benefits. It waits for approval like any other. A change already waiting is never overwritten.
+     */
+    public CdiConversionSalaryDto submitCdiConversion(Long profileUserId, CdiConversionSalaryRequest req, Long callerId) {
+        EmployeePayrollConfigDto current = configService.getOrDefault(profileUserId);
+        if (current.updatedAt() == null || current.currentGrossSalary() == null) {
+            return new CdiConversionSalaryDto("NO_SALARY", null);
+        }
+        Optional<SalaryChangeRequest> waiting =
+                repo.findFirstByProfileUserIdAndStatus(profileUserId, SalaryChangeRequest.PENDING);
+        if (waiting.isPresent()) return new CdiConversionSalaryDto("PENDING_EXISTS", waiting.get().getId());
+
+        List<String> codes = current.selectedBenefitCodes() != null ? current.selectedBenefitCodes() : List.of();
+        BigDecimal gross = simulationService.grossForNet(profileUserId, req.paysId(), "CDI", codes, req.netSalary());
+        SalaryChangeDto submitted = submit(profileUserId, new SubmitSalaryChangeRequest(req.paysId(), "CDI", codes,
+                gross, null, req.effectiveDate(),
+                "Passage CIVP → CDI : salaire net validé " + req.netSalary().stripTrailingZeros().toPlainString()), callerId);
+        return new CdiConversionSalaryDto("SUBMITTED", submitted.id());
     }
 
     @Transactional(readOnly = true)

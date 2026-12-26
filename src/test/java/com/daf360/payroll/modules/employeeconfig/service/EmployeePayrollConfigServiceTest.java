@@ -657,4 +657,67 @@ class EmployeePayrollConfigServiceTest {
                 () -> service().upsert(10L, req("FREELANCE", "2000", null, null), 99L));
         assertTrue(ex.getMessage().contains("CDD, CDI"));
     }
+
+    // ── Salary agreed at hiring → first salary ──
+
+    private static com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryRequest hiring(String net) {
+        return new com.daf360.payroll.modules.employeeconfig.dto.HiringSalaryRequest(
+                new BigDecimal(net), 179L, "CDI", java.time.LocalDate.of(2026, 12, 26));
+    }
+
+    /** The engine answers a net a little off the target, like the real one. */
+    private void hiringEngine(boolean converged) {
+        when(fxService.resolve(179L)).thenReturn(TND);
+        activeRules();
+        when(simulatorService.computeFromNet(any(BigDecimal.class), any(ParameterSet.class), anyList(), anyList(),
+                anyList(), any(), anyInt(), any(), any()))
+                .thenReturn(new PayrollSimulatorService.PayrollResult(new BigDecimal("1999.998"), null, null,
+                        new BigDecimal("2612.345"), null, null, null, null, null, null, null, 9, converged, List.of()));
+    }
+
+    @Test
+    void hiringSalary_firstSalary_keepsAgreedNet_fullYear_withHistory() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        when(hrEmployeeClient.findEmployeeByUserId(10L)).thenReturn(Optional.empty());
+        hiringEngine(true);
+
+        var saved = service().saveHiringSalary(10L, hiring("2000"), 99L);
+
+        assertTrue(saved.saved());
+        ArgumentCaptor<EmployeePayrollConfig> cfg = ArgumentCaptor.forClass(EmployeePayrollConfig.class);
+        verify(repo).save(cfg.capture());
+        assertEquals(new BigDecimal("2000"), cfg.getValue().getCurrentNetSalary());
+        assertEquals(new BigDecimal("2612.35"), cfg.getValue().getCurrentGrossSalary());
+        assertEquals(java.time.LocalDate.of(2026, 12, 26), cfg.getValue().getEffectiveDate());
+        ArgumentCaptor<EmployeePayrollConfigHistory> h = ArgumentCaptor.forClass(EmployeePayrollConfigHistory.class);
+        verify(historyRepo).save(h.capture());
+        assertEquals(EmployeePayrollConfigService.HIRING_REASON, h.getValue().getReason());
+        assertEquals(99L, h.getValue().getChangedBy());
+        // The offer costing's inputs: no family, and the full-year overload (no tax months).
+        verify(simulatorService).computeFromNet(eq(new BigDecimal("2000")), any(ParameterSet.class), anyList(),
+                eq(List.of()), anyList(), eq("CDI"), eq(22), eq((Boolean) null), eq((Integer) null));
+        verify(hrEmployeeClient, never()).pushCurrentNetSalary(any(), any());
+    }
+
+    @Test
+    void hiringSalary_existingSalary_isNeverReplaced() {
+        savedConfig();
+        var result = service().saveHiringSalary(10L, hiring("3000"), 99L);
+        assertTrue(result.alreadyExists());
+        assertFalse(result.saved());
+        assertEquals(new BigDecimal("2500"), result.grossSalary());
+        verify(repo, never()).save(any());
+        verify(historyRepo, never()).save(any());
+    }
+
+    @Test
+    void hiringSalary_previewSavesNothing_andNoConvergenceIsRefused() {
+        when(repo.findByProfileUserId(10L)).thenReturn(Optional.empty());
+        hiringEngine(true);
+        assertEquals(new BigDecimal("2612.35"), service().previewHiringSalary(10L, hiring("2000")).grossSalary());
+        hiringEngine(false);
+        assertThrows(IllegalArgumentException.class, () -> service().saveHiringSalary(10L, hiring("2000"), 99L));
+        verify(repo, never()).save(any());
+        verify(historyRepo, never()).save(any());
+    }
 }

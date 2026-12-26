@@ -1,5 +1,7 @@
 package com.daf360.payroll.modules.employeeconfig.service;
 
+import com.daf360.payroll.modules.employeeconfig.dto.CdiConversionSalaryDto;
+import com.daf360.payroll.modules.employeeconfig.dto.CdiConversionSalaryRequest;
 import com.daf360.payroll.modules.employeeconfig.dto.EmployeePayrollConfigDto;
 import com.daf360.payroll.modules.employeeconfig.dto.RemunerationSimulationDto;
 import com.daf360.payroll.modules.employeeconfig.dto.SalaryChangeDtos.SalaryChangeDto;
@@ -90,6 +92,42 @@ class SalaryChangeRequestServiceTest {
         assertNotNull(dto.simulation());
         verify(configService, never()).applyApproved(any(), any(), any(), any());
         verify(configService, never()).upsert(any(), any(), any());
+    }
+
+    private static final CdiConversionSalaryRequest CDI =
+            new CdiConversionSalaryRequest(new BigDecimal("2500.000"), 179L, LocalDate.of(2027, 1, 1));
+
+    @Test
+    void cdiConversion_submitsTheGrossOfTheValidatedNet_andAppliesNothing() {
+        when(configService.getOrDefault(10L)).thenReturn(config(OffsetDateTime.now(), "3000"));
+        when(repo.findFirstByProfileUserIdAndStatus(10L, "PENDING")).thenReturn(Optional.empty());
+        when(simulationService.grossForNet(10L, 179L, "CDI", List.of(), CDI.netSalary())).thenReturn(new BigDecimal("3450.00"));
+        when(simulationService.simulate(eq(10L), any())).thenReturn(sim("3450", "2500", "4200"));
+        saved();
+
+        CdiConversionSalaryDto dto = service().submitCdiConversion(10L, CDI, 7L);
+
+        assertEquals(new CdiConversionSalaryDto("SUBMITTED", 500L), dto);
+        ArgumentCaptor<SalaryChangeRequest> row = ArgumentCaptor.forClass(SalaryChangeRequest.class);
+        verify(repo).save(row.capture());
+        assertEquals("PENDING", row.getValue().getStatus());
+        assertEquals("CDI", row.getValue().getContractType());
+        assertEquals(0, new BigDecimal("3450").compareTo(row.getValue().getGrossSalary()));
+        assertEquals(LocalDate.of(2027, 1, 1), row.getValue().getEffectiveDate());
+        verify(configService, never()).applyApproved(any(), any(), any(), any());
+    }
+
+    @Test
+    void cdiConversion_neverOverwritesAWaitingChange_norCreatesAFirstSalary() {
+        SalaryChangeRequest pending = new SalaryChangeRequest();
+        pending.setId(42L);
+        when(configService.getOrDefault(10L)).thenReturn(config(OffsetDateTime.now(), "3000"));
+        when(repo.findFirstByProfileUserIdAndStatus(10L, "PENDING")).thenReturn(Optional.of(pending));
+        assertEquals(new CdiConversionSalaryDto("PENDING_EXISTS", 42L), service().submitCdiConversion(10L, CDI, 7L));
+
+        when(configService.getOrDefault(10L)).thenReturn(config(null, null));
+        assertEquals(new CdiConversionSalaryDto("NO_SALARY", null), service().submitCdiConversion(10L, CDI, 7L));
+        verify(repo, never()).save(any());
     }
 
     @Test
