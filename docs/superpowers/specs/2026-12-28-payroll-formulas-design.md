@@ -7,7 +7,7 @@ Date : 2026-12-28 · Dépôts : daf360-payroll-service, daf360-payroll-frontend,
 Une page d'administration montre, pour un jeu de paramètres (pays + version), les formules qui
 produisent le **Brut mensuel**, la **Base imposable**, le **Net** et le **Coût chargé** du simulateur,
 ainsi que le **Salaire de base**. Chaque terme renvoie à la configuration qui l'alimente. Les quatre
-formules d'assemblage sont modifiables sur un brouillon, avec validation et aperçu avant/après.
+formules d'assemblage sont modifiables, avec validation et aperçu avant/après obligatoire.
 
 Les formules par défaut reproduisent exactement le calcul actuel : sans modification, aucun résultat
 ne change.
@@ -111,13 +111,18 @@ Ligne absente = défaut. Un nouveau jeu est créé à partir de ce que l'écran 
 
 ## 8. API (payroll-service)
 
-Toutes sous `PAYROLL_SUPER_ADMIN`, comme les paramètres de paie ; modifications tracées par l'audit
-existant (trigger sur la nouvelle table).
+Droits identiques aux autres paramètres : lecture `VIEW_PARAMSET` ou `APPROVE_PARAMSET` ; modification et
+aperçu `APPROVE_PARAMSET` ou `APPROVE_PARAMSET_FAST_TRACK`. Chaque modification est inscrite dans
+l'historique du jeu (`ConfigHistoryService`, action `UPDATE_FORMULAS`, avant/après par formule).
+
+**Décision 2026-12-28 (option A)** : comme les taux, avantages et rubriques (décision métier du
+2026-11-10), les formules se modifient quel que soit le statut du jeu ; un jeu ACTIF modifié
+s'applique aux prochains calculs. Garde-fous : validation, aperçu obligatoire, historique, retour au défaut.
 
 - `GET /api/payroll/parameter-sets/{id}/formulas` → formules effectives, défauts, indicateur
   « personnalisée », liste des variables (code, libellé FR/EN, définition, élément de configuration lié).
 - `PUT /api/payroll/parameter-sets/{id}/formulas` → `[{code, expression|null}]` ; `null` = retour au
-  défaut. Refus (409) si le jeu n'est pas `DRAFT`, (422) si la validation échoue avec le détail.
+  défaut. Refus (422) si la validation échoue, avec le détail par formule.
 - `POST /api/payroll/parameter-sets/{id}/formulas/preview` → formules proposées + cas
   (`gross|net`, sens, contrat, marié, enfants) ; renvoie pour chaque cas les variables et les quatre
   résultats avant (formules enregistrées) / après (proposées). N'enregistre rien.
@@ -128,8 +133,7 @@ Nouvel onglet « Formules de calcul » dans Paramètres de paie (module `paramet
 sélectionné :
 - formules affichées avec leurs variables en puces ; clic sur une puce → définition et lien vers
   l'onglet de configuration correspondant (cotisations, rubriques, barème IRPP, avantages) ;
-- jeu `ACTIVE`/`ARCHIVED` : lecture seule, avec le message « créer un brouillon pour modifier » ;
-- jeu `DRAFT` : éditeur par formule, puces cliquables pour insérer une variable, validation en direct
+- tout statut : éditeur par formule (un bandeau rappelle qu'un jeu ACTIF modifié s'applique aux prochains calculs), puces cliquables pour insérer une variable, validation en direct
   (variable inconnue, parenthèses), bouton « Revenir au défaut » ;
 - aperçu : cas de référence Tunisie (brut 462 célibataire CDI ; brut 15 278,572 marié 2 enfants
   CDI) + un cas libre ; tableau avant / après / écart par variable et par résultat ;
@@ -146,8 +150,8 @@ Libellés FR/EN/AR dans les fichiers i18n existants.
   zéro) ; formule NET personnalisée (ex. `… - 10`) → net diminué de 10 en BRUT → NET ; solveur
   NET → BRUT avec cette formule → brut plus élevé, net visé atteint ; formule invalide en base →
   erreur explicite ; copie de jeu → formules copiées.
-- Intégration SQL Server (comme les autres IT du service) : CRUD + refus hors DRAFT.
-- Vérification locale dans le navigateur (shell 4200) : affichage, modification sur un brouillon,
+- Service : CRUD, validation refusée (422), entrée d'historique, copie à la création d'un jeu.
+- Vérification locale dans le navigateur (shell 4200) : affichage, modification,
   aperçu, retour au défaut.
 
 ## 11. Livraison
