@@ -78,8 +78,17 @@ public class PayrollFormulaService {
             f.setExpression(expr); f.setUpdatedBy(userId); f.setUpdatedAt(OffsetDateTime.now());
             toSave.add(f);
         });
-        if (!toDelete.isEmpty()) formulaRepo.deleteAll(toDelete);
-        if (!toSave.isEmpty()) formulaRepo.saveAll(toSave);
+        // Le jeu chargé porte ses formules (association EAGER) : garder sa collection alignée, sinon
+        // Hibernate refuse le flush (instance supprimée encore référencée par le jeu).
+        if (!toDelete.isEmpty()) {
+            if (ps.getFormulas() != null) ps.getFormulas().removeIf(f -> toDelete.stream().anyMatch(d -> d.getCode().equals(f.getCode())));
+            formulaRepo.deleteAll(toDelete);
+        }
+        if (!toSave.isEmpty()) {
+            List<PayrollFormula> saved = formulaRepo.saveAll(toSave);
+            if (ps.getFormulas() != null && saved != null)
+                for (PayrollFormula f : saved) if (!ps.getFormulas().contains(f)) ps.getFormulas().add(f);
+        }
 
         Map<String, String> after = new LinkedHashMap<>(before);
         wanted.forEach((code, expr) -> after.put(code, expr == null ? AssemblyFormulas.defaultOf(code) : expr));

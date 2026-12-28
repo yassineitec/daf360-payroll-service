@@ -58,8 +58,18 @@ class PayrollFormulaServiceTest {
         PayrollFormula stored = new PayrollFormula();
         stored.setParameterSetId(7L); stored.setCode("NET"); stored.setExpression("BASE_IMPOSABLE - IRPP");
         when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of(stored));
+        ps.getFormulas().add(stored);   // le jeu chargé porte la formule (association EAGER)
         service.save(7L, 42L, List.of(new FormulaInput("NET", null)));
         verify(formulaRepo).deleteAll(List.of(stored));
+        // sinon Hibernate refuse le flush : instance supprimée encore référencée par le jeu (500 vu en E2E)
+        assertThat(ps.getFormulas()).isEmpty();
+    }
+
+    @Test void saveAddsNewFormulaToTheLoadedSetCollection() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        when(formulaRepo.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        service.save(7L, 42L, List.of(new FormulaInput("NET", "BASE_IMPOSABLE - IRPP - CSS")));
+        assertThat(ps.getFormulas()).extracting(PayrollFormula::getCode).containsExactly("NET");
     }
 
     @Test void saveRejectsInvalidFormulasWithDetails() {
