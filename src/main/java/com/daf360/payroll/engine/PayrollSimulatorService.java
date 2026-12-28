@@ -3,6 +3,7 @@ package com.daf360.payroll.engine;
 import com.daf360.payroll.engine.formula.AssemblyExpression;
 import com.daf360.payroll.engine.formula.AssemblyFormulaException;
 import com.daf360.payroll.engine.formula.AssemblyFormulas;
+import com.daf360.payroll.engine.formula.TrFormulas;
 import com.daf360.payroll.modules.parameterset.entity.BenefitCatalogue;
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.PayrollRubrique;
@@ -780,6 +781,7 @@ public class PayrollSimulatorService {
                 : contractNet != null ? contractNet : netInHand.subtract(MILLIME_SLACK).setScale(0, RoundingMode.CEILING);
         BigDecimal runningCash = netInHand;
         if (!netGaranti.isEmpty()) {
+            final Map<String, String> customTr = ps.customTrFormulas();
             BigDecimal runningTaxable = taxableBase;
             Irpp runningIrpp = irppCalc;
             Base2Charges runningBase2 = base2Charges;
@@ -788,18 +790,28 @@ public class PayrollSimulatorService {
             for (PayrollRubrique r : netGaranti) {
                 BigDecimal amount = r.getAmount() != null ? r.getAmount() : BigDecimal.ZERO;
                 if (amount.signum() <= 0) continue;
-                BigDecimal net = options.voucherNet(amount);
+                // TR formulas: variables of this voucher; custom formulas replace the engine's value
+                Map<String, BigDecimal> tv = new LinkedHashMap<>();
+                tv.put("TR_MONTANT", amount);
+                tv.put("TR_JOURS", BigDecimal.valueOf(options.days()));
+                tv.put("TR_JOURS_MOIS", BigDecimal.valueOf(options.trRule().fullDays()));
+                tv.put("TR_VALEUR_FACIALE", options.faceValue(amount));
+                tv.put("TR_EXONERE_JOUR", options.trRule().exemptPerDay());
+                BigDecimal net = formula(customTr, TrFormulas.TR_NET, tv, options.voucherNet(amount));
+                tv.put(TrFormulas.TR_NET, net);
                 // Sage rule: « AVANCE TR » = days × face value (the journal); other methods: the configured amount
                 // Sage rule: no voucher day this month → no voucher line at all (no residual bisection amount)
                 if (balance && net.signum() <= 0) continue;
-                BigDecimal withheld = balance ? net : amount;
+                BigDecimal withheld = formula(customTr, TrFormulas.TR_RETENUE, tv, balance ? net : amount);
+                tv.put(TrFormulas.TR_RETENUE, withheld);
                 totalWithheld = totalWithheld.add(withheld);
 
                 // CNSS on the part above the exempt amount per day: the increase of the salary-based
                 // charges when the excess is added to the social base (NONE: not computed at all).
                 BigDecimal excessBase = BigDecimal.ZERO, excessEe = BigDecimal.ZERO, excessEr = BigDecimal.ZERO;
                 if (cnssMode != TrCnssExcessMode.NONE) {
-                    excessBase = options.cnssExcessBase(withheld);
+                    excessBase = formula(customTr, TrFormulas.TR_BASE_EXCEDENT, tv,
+                            options.cnssExcessBase(withheld)).max(BigDecimal.ZERO);
                     if (excessBase.signum() > 0) {
                         Charges before = chargesOn(socialBase.add(excessBaseTotal), ordinaryRates, contractType, joursTravailes);
                         Charges after = chargesOn(socialBase.add(excessBaseTotal).add(excessBase),
@@ -808,6 +820,7 @@ public class PayrollSimulatorService {
                         excessEr = after.employer().subtract(before.employer());
                     }
                 }
+                tv.put(TrFormulas.TR_BASE_EXCEDENT, excessBase);
                 boolean monthly = cnssMode == TrCnssExcessMode.MONTHLY;
 
                 // H = taxable part of the gross (taxes on H only); MONTHLY adds the CNSS it bears on top.
@@ -819,7 +832,12 @@ public class PayrollSimulatorService {
                                   ps, isMarried, children, months, base2Rates)
                         : grossUpOnePass(net, runningTaxable,
                                   ps, isMarried, children, months, base2Rates);
-                BigDecimal lineGross = monthly ? taxablePart.add(excessEe) : taxablePart;
+                tv.put("TR_PART_IMPOSABLE", taxablePart);
+                tv.put("TR_CNSS_EXC_SAL", monthly ? excessEe : BigDecimal.ZERO);
+                tv.put("TR_CNSS_EXC_PAT", excessEr);
+                BigDecimal lineGross = formula(customTr, TrFormulas.TR_BRUT_LIGNE, tv,
+                        monthly ? taxablePart.add(excessEe) : taxablePart);
+                tv.put(TrFormulas.TR_BRUT_LIGNE, lineGross);
                 BigDecimal nextTaxable = runningTaxable.add(taxablePart);
                 Irpp nextIrpp = irppOn(nextTaxable, ps, isMarried, children, months);
                 Base2Charges nextBase2 = base2Charges(nextIrpp, base2Rates);
@@ -827,7 +845,7 @@ public class PayrollSimulatorService {
                 BigDecimal cssPart = nextBase2.employee().subtract(runningBase2.employee());
 
                 netGarantiLines.add(new NetGarantiLine(r, net, irppPart, cssPart, lineGross,
-                        excessBase, excessEe, excessEr, monthly));
+                        excessBase, excessEe, excessEr, monthly, tv));
                 totalGross = totalGross.add(lineGross);
                 totalCss = totalCss.add(cssPart);
                 runningCash = runningCash.add(taxablePart).subtract(irppPart).subtract(cssPart).subtract(withheld);
@@ -1277,14 +1295,26 @@ public class PayrollSimulatorService {
      * @param cnssExcessEmployee employee CNSS on that excess for the month (applied or only accrued)
      * @param cnssExcessEmployer employer CNSS on that excess for the month (applied or only accrued)
      * @param cnssApplied        true in mode MONTHLY: the CNSS is on this payslip, the gross covers it
+     * @param variables          variables and results of the TR formulas for this line
      */
     public record NetGarantiLine(PayrollRubrique rubrique, BigDecimal net,
                                  BigDecimal irppPart, BigDecimal cssPart, BigDecimal gross,
                                  BigDecimal cnssExcessBase, BigDecimal cnssExcessEmployee,
-                                 BigDecimal cnssExcessEmployer, boolean cnssApplied) {
+                                 BigDecimal cnssExcessEmployer, boolean cnssApplied,
+                                 /** Variables and results of the TR formulas for this line (empty when built by hand). */
+                                 Map<String, BigDecimal> variables) {
+        public NetGarantiLine {
+            variables = variables == null ? Map.of() : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(variables));
+        }
+        public NetGarantiLine(PayrollRubrique rubrique, BigDecimal net, BigDecimal irppPart, BigDecimal cssPart,
+                              BigDecimal gross, BigDecimal cnssExcessBase, BigDecimal cnssExcessEmployee,
+                              BigDecimal cnssExcessEmployer, boolean cnssApplied) {
+            this(rubrique, net, irppPart, cssPart, gross, cnssExcessBase, cnssExcessEmployee, cnssExcessEmployer,
+                    cnssApplied, Map.of());
+        }
         public NetGarantiLine(PayrollRubrique rubrique, BigDecimal net,
                               BigDecimal irppPart, BigDecimal cssPart, BigDecimal gross) {
-            this(rubrique, net, irppPart, cssPart, gross, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false);
+            this(rubrique, net, irppPart, cssPart, gross, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, Map.of());
         }
     }
 
