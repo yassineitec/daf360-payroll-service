@@ -6,6 +6,8 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "parameter_sets")
@@ -94,4 +96,20 @@ public class ParameterSet {
 
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt = OffsetDateTime.now();
+
+    /**
+     * Formules d'assemblage personnalisées (table payroll_formulas), chargées avec le jeu pour que le
+     * simulateur les voie quel que soit l'appelant. Lecture seule ici : l'écriture passe par
+     * PayrollFormulaService. Liste vide = formules par défaut.
+     */
+    @OneToMany(fetch = FetchType.EAGER)
+    @JoinColumn(name = "parameter_set_id", referencedColumnName = "id", insertable = false, updatable = false)
+    private List<PayrollFormula> formulas = new ArrayList<>();
+
+    /** code → expression des formules personnalisées. */
+    public java.util.Map<String, String> customFormulas() {
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        if (formulas != null) for (PayrollFormula f : formulas) m.put(f.getCode(), f.getExpression());
+        return com.daf360.payroll.engine.formula.AssemblyFormulas.custom(m);
+    }
 }
