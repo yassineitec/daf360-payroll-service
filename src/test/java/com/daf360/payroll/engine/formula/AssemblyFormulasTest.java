@@ -49,4 +49,8 @@ class AssemblyFormulasTest {
     @Test void divisionByLegitimateVariableIsAccepted() {
         assertThat(AssemblyFormulas.validate("NET", "BASE_IMPOSABLE + 100 / TR_BRUT")).isEmpty();
     }
+
+    @Test void afterTaxNamesForbiddenInBrutMensuel() {
+        assertThat(AssemblyFormulas.validate("BRUT_MENSUEL", "SALAIRE_BASE + IRPP")).isNotEmpty();
+    }
 }

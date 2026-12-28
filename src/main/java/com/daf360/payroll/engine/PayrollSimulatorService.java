@@ -689,8 +689,11 @@ public class PayrollSimulatorService {
         if (customFormulas.containsKey(AssemblyFormulas.BASE_IMPOSABLE)) {
             // custom taxable base of the salary: the IRPP / CSS below (and the meal-voucher gross-up) start from it
             Map<String, BigDecimal> v = new LinkedHashMap<>(salaryVars);
-            v.put(AssemblyFormulas.BRUT_MENSUEL, formula(customFormulas, AssemblyFormulas.BRUT_MENSUEL, v,
-                    baseSalary.add(socialChargeAdj)));
+            BigDecimal legacyBrut = baseSalary.add(socialChargeAdj);
+            boolean usesBrut = AssemblyExpression.parse(customFormulas.get(AssemblyFormulas.BASE_IMPOSABLE))
+                    .variables().contains(AssemblyFormulas.BRUT_MENSUEL);
+            v.put(AssemblyFormulas.BRUT_MENSUEL, usesBrut
+                    ? formula(customFormulas, AssemblyFormulas.BRUT_MENSUEL, v, legacyBrut) : legacyBrut);
             taxableBase = formula(customFormulas, AssemblyFormulas.BASE_IMPOSABLE, v, taxableBase);
         }
         final BigDecimal salaryTaxableBase = taxableBase;

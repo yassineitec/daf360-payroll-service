@@ -55,6 +55,8 @@ public class PayrollFormulaService {
         List<String> errors = new ArrayList<>();
         Map<String, String> wanted = new LinkedHashMap<>();
         for (FormulaInput in : inputs == null ? List.<FormulaInput>of() : inputs) {
+            if (in == null || in.code() == null || !AssemblyFormulas.CODES.contains(in.code()))
+                throw new AssemblyFormulaException("Formule inconnue : " + (in == null ? null : in.code()));
             String e = in.expression() == null ? "" : in.expression().trim();
             if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) { wanted.put(in.code(), null); continue; }
             for (String err : AssemblyFormulas.validate(in.code(), e)) errors.add(in.code() + " : " + err);
@@ -91,11 +93,18 @@ public class PayrollFormulaService {
     public List<PreviewResult> preview(Long parameterSetId, PreviewRequest req) {
         ParameterSet stored = find(parameterSetId);
         Map<String, String> proposed = new LinkedHashMap<>(stored.customFormulas());
+        List<String> errors = new ArrayList<>();
         for (FormulaInput in : req.formulas() == null ? List.<FormulaInput>of() : req.formulas()) {
+            if (in == null || in.code() == null || !AssemblyFormulas.CODES.contains(in.code()))
+                throw new AssemblyFormulaException("Formule inconnue : " + (in == null ? null : in.code()));
             String e = in.expression() == null ? "" : in.expression().trim();
             if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) proposed.remove(in.code());
-            else proposed.put(in.code(), e);
+            else {
+                for (String err : AssemblyFormulas.validate(in.code(), e)) errors.add(in.code() + " : " + err);
+                proposed.put(in.code(), e);
+            }
         }
+        if (!errors.isEmpty()) throw new AssemblyFormulaException(String.join(" ; ", errors));
         ParameterSet candidate = detachedWith(stored, proposed);
         List<PreviewResult> out = new ArrayList<>();
         for (PreviewCase c : req.cases() == null ? List.<PreviewCase>of() : req.cases()) {
@@ -103,7 +112,7 @@ public class PayrollFormulaService {
             try { before = side(run(stored, c)); }
             catch (RuntimeException e) { out.add(new PreviewResult(c.label(), null, null, e.getMessage())); continue; }
             try { out.add(new PreviewResult(c.label(), before, side(run(candidate, c)), null)); }
-            catch (AssemblyFormulaException e) { out.add(new PreviewResult(c.label(), before, null, e.getMessage())); }
+            catch (RuntimeException e) { out.add(new PreviewResult(c.label(), before, null, e.getMessage())); }
         }
         return out;
     }

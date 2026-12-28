@@ -41,13 +41,13 @@ public final class AssemblyFormulas {
         new Variable("PART_PAT_RUBRIQUES", "Part employeur des rubriques", "Employer share of items",
                 "Part employeur configurée sur les rubriques de gain", "rubriques"),
         new Variable("COTIS_SAL", "Cotisations salariales", "Employee contributions",
-                "Cotisations salariales ordinaires (CNSS…) sur salaire de base + gains soumis", "charges"),
+                "Cotisations salariales ordinaires (CNSS…) sur salaire de base + gains soumis (hors CNSS sur l'excédent des tickets restaurant, incluse dans TR_BRUT − TR_IMPOSABLE)", "charges"),
         new Variable("COTIS_PAT", "Cotisations patronales", "Employer contributions",
                 "Cotisations patronales (CNSS, accident du travail, CSS employeur, CNSS sur l'excédent TR)", "charges"),
         new Variable("TR_BRUT", "Brut tickets restaurant", "Meal voucher gross",
                 "Brut ajouté par le grossissement des tickets restaurant", "rubriques"),
         new Variable("TR_IMPOSABLE", "Part imposable tickets restaurant", "Meal voucher taxable part",
-                "Part du brut tickets restaurant ajoutée à la base imposable", "rubriques"),
+                "Part du brut tickets restaurant ajoutée à la base imposable ; à garder dans une base imposable personnalisée, sinon le net perd la part imposable des tickets", "rubriques"),
         new Variable("IRPP", "IRPP", "Income tax",
                 "IRPP du mois : barème annualisé, abattement, déductions familiales", "irpp"),
         new Variable("CSS", "CSS", "Social solidarity contribution",
@@ -70,7 +70,7 @@ public final class AssemblyFormulas {
     /** Noms autorisés dans la formule {@code code}. */
     public static Set<String> allowedNames(String code) {
         Set<String> allowed = new LinkedHashSet<>(VARIABLE_CODES);
-        if (BASE_IMPOSABLE.equals(code)) allowed.removeAll(AFTER_TAX);
+        if (BRUT_MENSUEL.equals(code) || BASE_IMPOSABLE.equals(code)) allowed.removeAll(AFTER_TAX);
         allowed.addAll(CODES.subList(0, Math.max(0, CODES.indexOf(code))));
         return allowed;
     }
@@ -101,7 +101,7 @@ public final class AssemblyFormulas {
         for (String name : parsed.variables()) {
             if (allowed.contains(name)) continue;
             if (CODES.contains(name)) errors.add(name + " est calculée après " + code + " : elle ne peut pas être utilisée ici");
-            else if (AFTER_TAX.contains(name)) errors.add(name + " dépend de la base imposable : interdite dans " + code);
+            else if (AFTER_TAX.contains(name)) errors.add(name + " est calculée après la base imposable : interdite dans " + code);
             else errors.add("Variable inconnue : " + name);
         }
         if (!errors.isEmpty()) return errors;

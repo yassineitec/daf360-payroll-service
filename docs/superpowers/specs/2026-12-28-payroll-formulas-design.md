@@ -20,6 +20,9 @@ ne change.
   importés, le grossissement du ticket restaurant (net garanti) et la règle Sage, qui gardent leur
   logique interne. Le calcul de l'IRPP (barème, abattement, déductions, arrondis) et des
   cotisations reste celui d'aujourd'hui ; seul l'assemblage devient configurable.
+  Limite connue : l'équilibrage des tickets restaurant sur le net contractuel (règle Sage,
+  balanceToContractNet) et le solveur NET → BRUT en mode EXACT avec tickets travaillent sur le net
+  du moteur ; une formule NET personnalisée est appliquée après eux.
 
 ## 3. Correction par rapport à la présentation orale
 

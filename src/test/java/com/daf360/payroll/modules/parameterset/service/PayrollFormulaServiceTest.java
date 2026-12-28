@@ -87,4 +87,33 @@ class PayrollFormulaServiceTest {
         verify(formulaRepo, never()).saveAll(any());
         verify(formulaRepo, never()).deleteAll(any());
     }
+
+    @Test void saveAndPreviewRejectNullOrUnknownCode() {
+        assertThatThrownBy(() -> service.save(7L, 42L, List.of(new FormulaInput(null, "1"))))
+                .isInstanceOf(AssemblyFormulaException.class).hasMessageContaining("Formule inconnue");
+        assertThatThrownBy(() -> service.preview(7L, new PreviewRequest(
+                Collections.singletonList(null), List.of())))
+                .isInstanceOf(AssemblyFormulaException.class).hasMessageContaining("Formule inconnue");
+    }
+
+    @Test void previewRejectsInvalidProposedFormula() {
+        assertThatThrownBy(() -> service.preview(7L, new PreviewRequest(
+                List.of(new FormulaInput("NET", "BASE_IMPOSABLE - FOO")), List.of())))
+                .isInstanceOf(AssemblyFormulaException.class).hasMessageContaining("FOO");
+    }
+
+    @Test void previewCandidateRuntimeFailureBecomesCaseError() {
+        com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult ok =
+                new com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult(
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.TEN, java.math.BigDecimal.TEN,
+                        java.math.BigDecimal.TEN, java.math.BigDecimal.TEN, java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO,
+                        java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, 0, true, List.of(), List.of(), null);
+        when(simulator.computeFromGross(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(), anyInt(), any(com.daf360.payroll.engine.PayrollSimulatorService.TaxOptions.class)))
+                .thenReturn(ok).thenThrow(new IllegalStateException("kaboom"));
+        List<PreviewResult> out = service.preview(7L, new PreviewRequest(
+                List.of(new FormulaInput("NET", "BASE_IMPOSABLE - IRPP")),
+                List.of(new PreviewCase("c1", "BRUT_TO_NET", java.math.BigDecimal.valueOf(1000), "CDI", false, 0))));
+        assertThat(out.get(0).error()).isEqualTo("kaboom");
+    }
 }
