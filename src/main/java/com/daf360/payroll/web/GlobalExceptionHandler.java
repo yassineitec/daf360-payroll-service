@@ -28,6 +28,13 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.daf360.payroll.engine.formula.AssemblyFormulaException.class)
+    public ProblemDetail handleAssemblyFormula(com.daf360.payroll.engine.formula.AssemblyFormulaException ex) {
+        ProblemDetail pd = ProblemDetail.forStatus(422);
+        pd.setDetail(ex.getMessage());
+        return pd;
+    }
+
     @ExceptionHandler(CyclicDependencyException.class)
     public ProblemDetail handleCyclicDependency(CyclicDependencyException ex) {
         ProblemDetail pd = ProblemDetail.forStatus(422);
