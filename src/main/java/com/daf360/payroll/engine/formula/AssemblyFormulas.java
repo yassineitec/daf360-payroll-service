@@ -75,10 +75,11 @@ public final class AssemblyFormulas {
         return allowed;
     }
 
-    /** Valeurs du cas de contrôle (brut 1 000) : chaque variable a une valeur non nulle sauf les retenues. */
+    /** Valeurs du cas de contrôle (brut 1 000) : chaque variable a une valeur distincte, positive et non nulle (évite les divisions par zéro légitimes). */
     public static Map<String, BigDecimal> controlValues() {
         Map<String, BigDecimal> v = new LinkedHashMap<>();
-        for (String c : VARIABLE_CODES) v.put(c, BigDecimal.ZERO);
+        int i = 0;
+        for (String c : VARIABLE_CODES) v.put(c, BigDecimal.valueOf(10 + 5L * i++));
         v.put("SALAIRE_BASE", new BigDecimal("1000"));
         v.put("COTIS_SAL", new BigDecimal("96.8"));
         v.put("COTIS_PAT", new BigDecimal("175.7"));

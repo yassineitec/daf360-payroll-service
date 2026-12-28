@@ -134,7 +134,14 @@ public final class AssemblyExpression {
                 case "round" -> {
                     if (args.size() != 2) throw new AssemblyFormulaException("round attend 2 arguments");
                     Node a = args.get(0), d = args.get(1);
-                    return v -> a.eval(v).setScale(d.eval(v).intValueExact(), RoundingMode.HALF_UP);
+                    return v -> {
+                        BigDecimal digits = d.eval(v);
+                        int n;
+                        try { n = digits.intValueExact(); }
+                        catch (ArithmeticException e) { throw new AssemblyFormulaException("round : le nombre de décimales doit être un entier"); }
+                        if (n < -10 || n > 10) throw new AssemblyFormulaException("round : le nombre de décimales doit être compris entre -10 et 10");
+                        return a.eval(v).setScale(n, RoundingMode.HALF_UP);
+                    };
                 }
                 default -> throw new AssemblyFormulaException("Fonction inconnue : " + name);
             }

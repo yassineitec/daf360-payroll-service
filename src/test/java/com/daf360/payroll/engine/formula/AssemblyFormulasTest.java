@@ -45,4 +45,8 @@ class AssemblyFormulasTest {
                 .containsAll(AssemblyFormulas.VARIABLES.stream().map(AssemblyFormulas.Variable::code).toList());
         assertThat(AssemblyFormulas.controlValues().get("SALAIRE_BASE")).isEqualByComparingTo(new BigDecimal("1000"));
     }
+
+    @Test void divisionByLegitimateVariableIsAccepted() {
+        assertThat(AssemblyFormulas.validate("NET", "BASE_IMPOSABLE + 100 / TR_BRUT")).isEmpty();
+    }
 }

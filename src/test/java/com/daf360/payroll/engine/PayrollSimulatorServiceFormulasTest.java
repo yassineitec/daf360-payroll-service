@@ -112,4 +112,11 @@ class PayrollSimulatorServiceFormulasTest {
         assertThatThrownBy(() -> gross("1500")).isInstanceOf(AssemblyFormulaException.class)
                 .hasMessageContaining("NET");
     }
+
+    @Test void formulaVariablesAreOrdered() {
+        PayrollSimulatorService.PayrollResult r = gross("2000");
+        assertThat(r.formulaVariables().keySet().iterator().next()).isEqualTo("SALAIRE_BASE");
+        assertThat(new ArrayList<>(r.formulaVariables().keySet()).subList(0, 3))
+                .containsExactly("SALAIRE_BASE", "GAINS_SOUMIS_COTIS", "GAINS_IMPOSABLES");
+    }
 }

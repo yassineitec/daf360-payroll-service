@@ -47,4 +47,11 @@ class AssemblyExpressionTest {
         assertThatThrownBy(() -> eval("A / 0", Map.of("A", BigDecimal.ONE)))
                 .isInstanceOf(AssemblyFormulaException.class);
     }
+
+    @Test void roundRejectsBadDigits() {
+        assertThatThrownBy(() -> eval("round(A, 1.5)", Map.of("A", BigDecimal.ONE)))
+                .isInstanceOf(AssemblyFormulaException.class);
+        assertThatThrownBy(() -> eval("round(1, 2000000000)", Map.of()))
+                .isInstanceOf(AssemblyFormulaException.class);
+    }
 }

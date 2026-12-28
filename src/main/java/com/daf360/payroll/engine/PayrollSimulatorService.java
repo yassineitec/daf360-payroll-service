@@ -1160,7 +1160,16 @@ public class PayrollSimulatorService {
             Map<String, BigDecimal> formulaVariables
     ) {
         public PayrollResult {
-            formulaVariables = formulaVariables == null ? Map.of() : Map.copyOf(formulaVariables);
+            if (formulaVariables == null || formulaVariables.isEmpty()) {
+                formulaVariables = Map.of();
+            } else {
+                Map<String, BigDecimal> ordered = new LinkedHashMap<>();
+                for (com.daf360.payroll.engine.formula.AssemblyFormulas.Variable var
+                        : com.daf360.payroll.engine.formula.AssemblyFormulas.VARIABLES)
+                    if (formulaVariables.containsKey(var.code())) ordered.put(var.code(), formulaVariables.get(var.code()));
+                formulaVariables.forEach(ordered::putIfAbsent);
+                formulaVariables = java.util.Collections.unmodifiableMap(ordered);
+            }
         }
 
         /** Résultat sans variables de formules (compatibilité). */
