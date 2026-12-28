@@ -153,14 +153,27 @@ public class PayrollSimulatorService {
      *                               employee share from the cash net. null = false.
      * @param priorAccruedEmployee   employee CNSS on the excess already accrued this year before the pay month.
      * @param priorAccruedEmployer   employer CNSS on the excess already accrued this year before the pay month.
+     * @param fullMonthDays          days of a full voucher month (1–31); null = {@value #FULL_VOUCHER_DAYS}.
      */
     public record TrRule(BigDecimal faceValuePerDay, BigDecimal cnssExemptPerDay,
                          TrCnssExcessMode cnssOnTrExcessMode, Boolean settleTrCnssInDecember,
-                         BigDecimal priorAccruedEmployee, BigDecimal priorAccruedEmployer) {
-        public static final TrRule DEFAULT = new TrRule(null, null, null, null, null, null);
+                         BigDecimal priorAccruedEmployee, BigDecimal priorAccruedEmployer,
+                         Integer fullMonthDays) {
+        public static final TrRule DEFAULT = new TrRule(null, null, null, null, null, null, null);
+
+        public TrRule(BigDecimal faceValuePerDay, BigDecimal cnssExemptPerDay, TrCnssExcessMode cnssOnTrExcessMode,
+                      Boolean settleTrCnssInDecember, BigDecimal priorAccruedEmployee, BigDecimal priorAccruedEmployer) {
+            this(faceValuePerDay, cnssExemptPerDay, cnssOnTrExcessMode, settleTrCnssInDecember,
+                    priorAccruedEmployee, priorAccruedEmployer, null);
+        }
 
         public static TrRule ofMode(TrCnssExcessMode mode) {
-            return new TrRule(null, null, mode, null, null, null);
+            return new TrRule(null, null, mode, null, null, null, null);
+        }
+
+        /** Days of a full voucher month: setting (1–31), else {@value #FULL_VOUCHER_DAYS}. */
+        int fullDays() {
+            return fullMonthDays != null && fullMonthDays >= 1 && fullMonthDays <= 31 ? fullMonthDays : FULL_VOUCHER_DAYS;
         }
 
         TrCnssExcessMode mode() {
@@ -233,13 +246,13 @@ public class PayrollSimulatorService {
 
         /** Voucher days of the month: null / negative = a full month. */
         int days() {
-            return voucherDays == null || voucherDays < 0 ? FULL_VOUCHER_DAYS : voucherDays;
+            return voucherDays == null || voucherDays < 0 ? trRule().fullDays() : voucherDays;
         }
 
         /** Face value per day of a voucher of the given configured amount. */
         BigDecimal faceValue(BigDecimal amount) {
             BigDecimal fv = trRule().faceValuePerDay();
-            return fv != null ? fv : amount.divide(BigDecimal.valueOf(FULL_VOUCHER_DAYS), SCALE, RoundingMode.HALF_UP);
+            return fv != null ? fv : amount.divide(BigDecimal.valueOf(trRule().fullDays()), SCALE, RoundingMode.HALF_UP);
         }
 
         /** Net earned for a voucher of the given configured amount: days × face value. */
@@ -249,7 +262,7 @@ public class PayrollSimulatorService {
             // default face value = amount / 22: computed as amount × days / 22 (one rounding, as before)
             if (voucherDays == null || voucherDays < 0) return amount;
             return amount.multiply(BigDecimal.valueOf(voucherDays))
-                    .divide(BigDecimal.valueOf(FULL_VOUCHER_DAYS), SCALE, RoundingMode.HALF_UP);
+                    .divide(BigDecimal.valueOf(trRule().fullDays()), SCALE, RoundingMode.HALF_UP);
         }
 
         /** CNSS excess base of a voucher: days × max(0, face value − exempt per day). */
@@ -261,7 +274,7 @@ public class PayrollSimulatorService {
 
         /** True when the voucher earned equals the amount withheld (the cash net does not move). */
         boolean fullVoucher() {
-            return (voucherDays == null || voucherDays == FULL_VOUCHER_DAYS) && trRule().faceValuePerDay() == null;
+            return (voucherDays == null || voucherDays == trRule().fullDays()) && trRule().faceValuePerDay() == null;
         }
 
         /** December settlement of the accrued TR CNSS applies to this simulation. */
@@ -373,6 +386,25 @@ public class PayrollSimulatorService {
                 isMarried, children, TaxOptions.ofTaxMonths(taxMonths));
     }
 
+    /**
+     * Fills what the request left empty with the parameter set's saved TR settings
+     * (request field > saved setting > engine default). {@code s == null}: options unchanged.
+     */
+    static TaxOptions withSavedTr(TaxOptions o, com.daf360.payroll.modules.parameterset.entity.PayrollTrSettings s) {
+        if (s == null) return o;
+        TrRule r = o.trRule();
+        GrossUpMethod g = o.grossUp() != null ? o.grossUp() : GrossUpMethod.parse(s.getGrossUpMethod());
+        TrRule merged = new TrRule(
+                r.faceValuePerDay() != null ? r.faceValuePerDay() : s.getFaceValuePerDay(),
+                r.cnssExemptPerDay() != null ? r.cnssExemptPerDay() : s.getCnssExemptPerDay(),
+                r.cnssOnTrExcessMode() != null ? r.cnssOnTrExcessMode() : TrCnssExcessMode.parse(s.getCnssExcessMode()),
+                r.settleTrCnssInDecember() != null ? r.settleTrCnssInDecember() : s.getSettleCnssInDecember(),
+                r.priorAccruedEmployee(), r.priorAccruedEmployer(),
+                r.fullMonthDays() != null ? r.fullMonthDays() : s.getFullMonthDays());
+        return new TaxOptions(o.taxMonths(), o.payMonth(), o.priorTaxableYtd(), g, o.voucherDays(), merged,
+                o.priorIrppYtd(), o.priorCssYtd());
+    }
+
     /** See {@link TaxOptions}. */
     public PayrollResult computeFromGross(BigDecimal gross,
                                           ParameterSet ps,
@@ -384,7 +416,7 @@ public class PayrollSimulatorService {
                                           Boolean isMarried,
                                           Integer children,
                                           TaxOptions options) {
-        TaxOptions o = options != null ? options : TaxOptions.DEFAULT;
+        TaxOptions o = withSavedTr(options != null ? options : TaxOptions.DEFAULT, ps.trSettings());
         TaxPeriod months = o.period();
         BigDecimal contractNet = null;
         // Sage rule with the month's cumuls: the contract net is the salary-only cash net on the plain « × 12 »
@@ -450,7 +482,7 @@ public class PayrollSimulatorService {
                                         Boolean isMarried,
                                         Integer children,
                                         TaxOptions options) {
-        TaxOptions o = options != null ? options : TaxOptions.DEFAULT;
+        TaxOptions o = withSavedTr(options != null ? options : TaxOptions.DEFAULT, ps.trSettings());
         TaxPeriod months = o.period();
         boolean exact = o.exactGrossUp();
 
