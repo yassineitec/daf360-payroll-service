@@ -154,7 +154,8 @@ public class EmployeePayrollConfigService {
                     "Impossible de calculer le net : aucun pays configuré pour cet employé.");
         }
         BigDecimal gross = toWorkingCurrency(paysId, req.grossSalary(), req.inputCurrency()).amount();
-        return new CalculateNetResponse(previewNet(profileUserId, paysId, contract, gross));
+        var run = previewRun(profileUserId, paysId, contract, gross);
+        return new CalculateNetResponse(run.getAggregateNet(), run.getAggregateGross());
     }
 
     public CalculateNetResponse calculateNet(Long profileUserId, BigDecimal grossSalary, String inputCurrency) {
@@ -187,8 +188,17 @@ public class EmployeePayrollConfigService {
         BigDecimal gross = in.isConverted(inputCurrency)
                 ? fxEntryService.convert(result.gross(), in.cfg().workingCurrency(), inputCurrency)
                 : result.gross();
+        // Brut du bulletin pour ce salaire de base : même aperçu que calculate-net. Facultatif —
+        // un échec ici ne doit pas faire perdre le salaire de base trouvé.
+        BigDecimal grossTotal = null;
+        try {
+            grossTotal = previewRun(profileUserId, in.cfg().paysId(), in.cfg().contractType(), result.gross())
+                    .getAggregateGross();
+        } catch (RuntimeException ex) {
+            log.warn("calculateGross: brut du bulletin non calculé pour l'employé {} ({})", profileUserId, ex.getMessage());
+        }
         return new CalculateGrossResponse(
-                gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk());
+                gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk(), grossTotal);
     }
 
     /** Ce qu'il faut au moteur pour un collaborateur : sa config (formulaire, sinon enregistrée)
@@ -441,6 +451,12 @@ public class EmployeePayrollConfigService {
     }
 
     private BigDecimal previewNet(Long profileUserId, Long paysId, String contract, BigDecimal grossInWorkingCurrency) {
+        return previewRun(profileUserId, paysId, contract, grossInWorkingCurrency).getAggregateNet();
+    }
+
+    /** Aperçu du bulletin du mois (rien n'est enregistré) : net ET brut (base + rubriques fixes). */
+    private com.daf360.payroll.modules.payroll.dto.RunPayrollResponse previewRun(
+            Long profileUserId, Long paysId, String contract, BigDecimal grossInWorkingCurrency) {
         YearMonth period = YearMonth.now();
         RunPayrollRequest run = new RunPayrollRequest();
         run.setEmployeeId(profileUserId);
@@ -450,7 +466,7 @@ public class EmployeePayrollConfigService {
         run.setContractTypeCode(ContractTypeCodes.normalize(contract));
         run.setJoursOuvresMois(PREVIEW_WORKING_DAYS);
         run.setTriggeredBy("employee-config-preview");
-        return orchestrator.preview(run, grossInWorkingCurrency).getAggregateNet();
+        return orchestrator.preview(run, grossInWorkingCurrency);
     }
 
     /**
