@@ -40,7 +40,8 @@ class PayrollFormulaServiceTest {
         when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
         FormulasResponse r = service.get(7L);
         assertThat(r.formulas()).extracting(FormulaView::code)
-                .containsExactly("BRUT_MENSUEL", "BASE_IMPOSABLE", "NET", "COUT_CHARGE");
+                .containsExactly("BRUT_MENSUEL", "BASE_IMPOSABLE", "NET", "COUT_CHARGE",
+                        "TR_NET", "TR_RETENUE", "TR_BASE_EXCEDENT", "TR_BRUT_LIGNE");
         assertThat(r.formulas()).allMatch(f -> !f.custom() && f.expression().equals(f.defaultExpression()));
         assertThat(r.variables()).isNotEmpty();
     }
@@ -125,5 +126,62 @@ class PayrollFormulaServiceTest {
                 List.of(new FormulaInput("NET", "BASE_IMPOSABLE - IRPP")),
                 List.of(new PreviewCase("c1", "BRUT_TO_NET", java.math.BigDecimal.valueOf(1000), "CDI", false, 0))));
         assertThat(out.get(0).error()).isEqualTo("kaboom");
+    }
+
+    @Test void getReturnsTrFormulasInTheirGroupWithMethodDefault() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        FormulasResponse r = service.get(7L);
+        FormulaView retenue = r.formulas().stream().filter(f -> f.code().equals("TR_RETENUE")).findFirst().orElseThrow();
+        assertThat(retenue.group()).isEqualTo("TR");
+        assertThat(retenue.defaultExpression()).isEqualTo("TR_NET");           // no settings row = NET_CONTRACTUEL
+        assertThat(r.formulas().get(0).group()).isEqualTo("ASSEMBLY");
+        assertThat(r.variables()).extracting(VariableView::code).contains("TR_MONTANT", "TR_PART_IMPOSABLE");
+    }
+
+    @Test void saveValidatesTrFormulas() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        assertThatThrownBy(() -> service.save(7L, 1L, List.of(new FormulaInput("TR_NET", "TR_PART_IMPOSABLE"))))
+                .isInstanceOf(AssemblyFormulaException.class).hasMessageContaining("TR_NET");
+        service.save(7L, 1L, List.of(new FormulaInput("TR_NET", "TR_JOURS * 10")));
+        verify(formulaRepo).saveAll(argThat((List<PayrollFormula> l) -> l.get(0).getCode().equals("TR_NET")));
+    }
+
+    @Test void saveTreatsMethodDefaultAsDefault() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        service.save(7L, 1L, List.of(new FormulaInput("TR_RETENUE", "TR_NET")));   // default of NET_CONTRACTUEL
+        verify(formulaRepo, never()).saveAll(anyList());
+    }
+
+    @Test void saveComparesTrRetenueToTheSavedMethodDefault() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        com.daf360.payroll.modules.parameterset.entity.PayrollTrSettings row =
+                new com.daf360.payroll.modules.parameterset.entity.PayrollTrSettings();
+        row.setGrossUpMethod("EXACT");
+        ps.setTrSettingsRows(new HashSet<>(Set.of(row)));
+        service.save(7L, 1L, List.of(new FormulaInput("TR_RETENUE", "TR_MONTANT")));   // default of EXACT
+        verify(formulaRepo, never()).saveAll(anyList());
+        service.save(7L, 1L, List.of(new FormulaInput("TR_RETENUE", "TR_NET")));       // custom under EXACT
+        verify(formulaRepo).saveAll(argThat((List<PayrollFormula> l) -> l.get(0).getCode().equals("TR_RETENUE")));
+    }
+
+    @Test void savingAnAssemblyFormulaRecordsNoSpuriousTrChange() {
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of());
+        service.save(7L, 1L, List.of(new FormulaInput("NET", "BASE_IMPOSABLE - IRPP - CSS")));
+        verify(history).record(eq(ConfigHistoryRecorder.PARAMETER_SET), eq(7L), eq(179L), anyString(),
+                eq("UPDATE_FORMULAS"),
+                argThat((List<ConfigHistoryRecorder.Change> ch) -> ch.size() == 1 && ch.get(0).field().equals("NET")),
+                isNull(), eq(false));
+    }
+
+    @Test void savingAnAssemblyFormulaKeepsStoredTrFormulaOutOfTheDiff() {
+        PayrollFormula tr = new PayrollFormula();
+        tr.setParameterSetId(7L); tr.setCode("TR_NET"); tr.setExpression("TR_JOURS * 10");
+        when(formulaRepo.findByParameterSetId(7L)).thenReturn(List.of(tr));
+        ps.getFormulas().add(tr);
+        service.save(7L, 1L, List.of(new FormulaInput("NET", "BASE_IMPOSABLE - IRPP - CSS")));
+        verify(history).record(eq(ConfigHistoryRecorder.PARAMETER_SET), eq(7L), eq(179L), anyString(),
+                eq("UPDATE_FORMULAS"),
+                argThat((List<ConfigHistoryRecorder.Change> ch) -> ch.size() == 1 && ch.get(0).field().equals("NET")),
+                isNull(), eq(false));
     }
 }

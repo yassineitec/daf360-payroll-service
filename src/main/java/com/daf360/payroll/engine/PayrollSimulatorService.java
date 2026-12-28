@@ -49,7 +49,8 @@ import java.util.Map;
  *   net TR            = voucher days × face value            (default days = {@value #FULL_VOUCHER_DAYS})
  *   withheld          = the configured amount (« AVANCE TR »), deducted at the end of the payslip
  *   TR gross G        = gross-up of the net, subject to IRPP and CSS:
- *     ONE_PASS (default): G = net + ΔIRPP(net) + ΔCSS(net)    — no tax on the tax, as on the Sage slip
+ *     NET_CONTRACTUEL (default): Sage balancing — G brings the cash net to pay to the contractual net
+ *     ONE_PASS          : G = net + ΔIRPP(net) + ΔCSS(net)    — no tax on the tax, as on the Sage slip
  *     EXACT             : smallest G with G − ΔIRPP(G) − ΔCSS(G) = net (the employee keeps exactly the net)
  * </pre>
  * <b>CNSS on the TR excess</b> (legal rule: the part of the voucher above {@code cnssExemptPerDay}, 8 DT/day,
@@ -92,7 +93,9 @@ public class PayrollSimulatorService {
     /**
      * How the meal voucher (« net garanti ») gross is computed ({@code trGrossMethod}).
      * <ul>
-     *   <li>{@code ONE_PASS} (default): gross = net + the IRPP and CSS due on the net, the tax on that tax
+     *   <li>{@code NET_CONTRACTUEL} (default): Sage balancing — the gross that brings the cash net to pay to the
+     *       contractual net (see {@link #NET_CONTRACTUEL}).</li>
+     *   <li>{@code ONE_PASS}: gross = net + the IRPP and CSS due on the net, the tax on that tax
      *       is not grossed up — the Sage payslip of August 2026 (TR 225.514).</li>
      *   <li>{@code EXACT}: smallest gross that leaves exactly the net after IRPP and CSS — the April 2026
      *       Sage payslips (TR 333.485).</li>

@@ -4,10 +4,13 @@ import com.daf360.payroll.engine.PayrollSimulatorService;
 import com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult;
 import com.daf360.payroll.engine.formula.AssemblyFormulaException;
 import com.daf360.payroll.engine.formula.AssemblyFormulas;
+import com.daf360.payroll.engine.formula.TrFormulas;
 import com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder;
 import com.daf360.payroll.modules.parameterset.dto.PayrollFormulaDtos.*;
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
+import com.daf360.payroll.modules.parameterset.dto.PayrollTrSettingsDtos.TrSettingsValues;
 import com.daf360.payroll.modules.parameterset.entity.PayrollFormula;
+import com.daf360.payroll.modules.parameterset.entity.PayrollTrSettings;
 import com.daf360.payroll.modules.parameterset.repository.ParameterSetRepository;
 import com.daf360.payroll.modules.parameterset.repository.PayrollFormulaRepository;
 import org.springframework.beans.BeanUtils;
@@ -39,13 +42,15 @@ public class PayrollFormulaService {
     public FormulasResponse get(Long parameterSetId) {
         ParameterSet ps = find(parameterSetId);
         Map<String, String> stored = storedMap(parameterSetId);
-        List<FormulaView> formulas = AssemblyFormulas.CODES.stream().map(code -> {
+        List<FormulaView> formulas = allCodes().stream().map(code -> {
             String custom = stored.get(code);
-            return new FormulaView(code, custom != null ? custom : AssemblyFormulas.defaultOf(code),
-                    AssemblyFormulas.defaultOf(code), custom != null, List.copyOf(AssemblyFormulas.allowedNames(code)));
+            String def = defaultOf(code, ps);
+            List<String> allowed = List.copyOf(isTr(code) ? TrFormulas.allowedNames(code) : AssemblyFormulas.allowedNames(code));
+            return new FormulaView(code, custom != null ? custom : def, def, custom != null, allowed, isTr(code) ? "TR" : "ASSEMBLY");
         }).toList();
-        List<VariableView> variables = AssemblyFormulas.VARIABLES.stream()
-                .map(v -> new VariableView(v.code(), v.labelFr(), v.labelEn(), v.definitionFr(), v.configLink())).toList();
+        List<VariableView> variables = new ArrayList<>();
+        AssemblyFormulas.VARIABLES.forEach(v -> variables.add(new VariableView(v.code(), v.labelFr(), v.labelEn(), v.definitionFr(), v.configLink(), "ASSEMBLY")));
+        TrFormulas.VARIABLES.forEach(v -> variables.add(new VariableView(v.code(), v.labelFr(), v.labelEn(), v.definitionFr(), v.configLink(), "TR")));
         return new FormulasResponse(ps.getId(), ps.getStatus(), formulas, variables);
     }
 
@@ -55,11 +60,12 @@ public class PayrollFormulaService {
         List<String> errors = new ArrayList<>();
         Map<String, String> wanted = new LinkedHashMap<>();
         for (FormulaInput in : inputs == null ? List.<FormulaInput>of() : inputs) {
-            if (in == null || in.code() == null || !AssemblyFormulas.CODES.contains(in.code()))
+            if (in == null || in.code() == null || !known(in.code()))
                 throw new AssemblyFormulaException("Formule inconnue : " + (in == null ? null : in.code()));
             String e = in.expression() == null ? "" : in.expression().trim();
-            if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) { wanted.put(in.code(), null); continue; }
-            for (String err : AssemblyFormulas.validate(in.code(), e)) errors.add(in.code() + " : " + err);
+            // « égale au défaut » : défaut de la méthode TR en vigueur (celle enregistrée)
+            if (e.isEmpty() || e.equals(defaultOf(in.code(), ps))) { wanted.put(in.code(), null); continue; }
+            for (String err : validate(in.code(), e)) errors.add(in.code() + " : " + err);
             wanted.put(in.code(), e);
         }
         if (!errors.isEmpty()) throw new AssemblyFormulaException(String.join(" ; ", errors));
@@ -67,7 +73,7 @@ public class PayrollFormulaService {
         List<PayrollFormula> current = formulaRepo.findByParameterSetId(parameterSetId);
         Map<String, PayrollFormula> byCode = new HashMap<>();
         current.forEach(f -> byCode.put(f.getCode(), f));
-        Map<String, String> before = snapshot(current);
+        Map<String, String> before = snapshot(current, ps);
         List<PayrollFormula> toSave = new ArrayList<>();
         List<PayrollFormula> toDelete = new ArrayList<>();
         wanted.forEach((code, expr) -> {
@@ -91,7 +97,7 @@ public class PayrollFormulaService {
         }
 
         Map<String, String> after = new LinkedHashMap<>(before);
-        wanted.forEach((code, expr) -> after.put(code, expr == null ? AssemblyFormulas.defaultOf(code) : expr));
+        wanted.forEach((code, expr) -> after.put(code, expr == null ? defaultOf(code, ps) : expr));
         history.record(ConfigHistoryRecorder.PARAMETER_SET, ps.getId(), ps.getPaysId(),
                 "v" + ps.getVersion() + " · " + ps.getFiscalYear(), "UPDATE_FORMULAS",
                 ConfigHistoryRecorder.diff(before, after), null, false);
@@ -102,19 +108,25 @@ public class PayrollFormulaService {
     public List<PreviewResult> preview(Long parameterSetId, PreviewRequest req) {
         ParameterSet stored = find(parameterSetId);
         Map<String, String> proposed = new LinkedHashMap<>(stored.customFormulas());
+        proposed.putAll(stored.customTrFormulas());   // les formules TR enregistrées restent des deux côtés
+        TrSettingsValues trIn = req.trSettings();
+        // méthode en vigueur côté candidat : proposée si des réglages sont fournis, sinon enregistrée
+        String proposedMethod = trIn != null ? trIn.grossUpMethod() : method(stored);
         List<String> errors = new ArrayList<>();
         for (FormulaInput in : req.formulas() == null ? List.<FormulaInput>of() : req.formulas()) {
-            if (in == null || in.code() == null || !AssemblyFormulas.CODES.contains(in.code()))
+            if (in == null || in.code() == null || !known(in.code()))
                 throw new AssemblyFormulaException("Formule inconnue : " + (in == null ? null : in.code()));
             String e = in.expression() == null ? "" : in.expression().trim();
-            if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) proposed.remove(in.code());
+            String def = isTr(in.code()) ? TrFormulas.defaultOf(in.code(), proposedMethod) : AssemblyFormulas.defaultOf(in.code());
+            if (e.isEmpty() || e.equals(def)) proposed.remove(in.code());
             else {
-                for (String err : AssemblyFormulas.validate(in.code(), e)) errors.add(in.code() + " : " + err);
+                for (String err : validate(in.code(), e)) errors.add(in.code() + " : " + err);
                 proposed.put(in.code(), e);
             }
         }
+        if (trIn != null) errors.addAll(PayrollTrSettingsService.validate(trIn));
         if (!errors.isEmpty()) throw new AssemblyFormulaException(String.join(" ; ", errors));
-        ParameterSet candidate = detachedWith(stored, proposed);
+        ParameterSet candidate = detachedWith(stored, proposed, trIn);
         List<PreviewResult> out = new ArrayList<>();
         for (PreviewCase c : req.cases() == null ? List.<PreviewCase>of() : req.cases()) {
             PreviewSide before;
@@ -141,13 +153,16 @@ public class PayrollFormulaService {
     }
 
     private static PreviewSide side(PayrollResult r) {
-        return new PreviewSide(r.formulaVariables(), r.gross(), r.taxableBase(), r.netInHand(), r.loadedCost(), r.baseGross());
+        List<TrLineSide> tr = r.netGarantiLines() == null ? List.of() : r.netGarantiLines().stream()
+                .map(l -> new TrLineSide(l.rubrique() == null ? null : l.rubrique().getCode(), l.variables(), l.irppPart(), l.cssPart()))
+                .toList();
+        return new PreviewSide(r.formulaVariables(), r.gross(), r.taxableBase(), r.netInHand(), r.loadedCost(), r.baseGross(), tr);
     }
 
     /** Copie non gérée par JPA du jeu, avec les formules proposées : rien n'est jamais écrit. */
-    private static ParameterSet detachedWith(ParameterSet stored, Map<String, String> formulas) {
+    private static ParameterSet detachedWith(ParameterSet stored, Map<String, String> formulas, TrSettingsValues trIn) {
         ParameterSet copy = new ParameterSet();
-        BeanUtils.copyProperties(stored, copy, "formulas");
+        BeanUtils.copyProperties(stored, copy, "formulas", "trSettingsRows");
         List<PayrollFormula> list = new ArrayList<>();
         formulas.forEach((code, expr) -> {
             PayrollFormula f = new PayrollFormula();
@@ -155,20 +170,45 @@ public class PayrollFormulaService {
             list.add(f);
         });
         copy.setFormulas(list);
+        Set<PayrollTrSettings> tr = new HashSet<>();
+        if (trIn == null) { if (stored.trSettings() != null) tr.add(stored.trSettings()); }
+        else if (!trIn.allNull()) {
+            PayrollTrSettings s = new PayrollTrSettings();
+            s.setParameterSetId(stored.getId()); s.setGrossUpMethod(trIn.grossUpMethod()); s.setFullMonthDays(trIn.fullMonthDays());
+            s.setFaceValuePerDay(trIn.faceValuePerDay()); s.setCnssExemptPerDay(trIn.cnssExemptPerDay());
+            s.setCnssExcessMode(trIn.cnssExcessMode()); s.setSettleCnssInDecember(trIn.settleCnssInDecember());
+            tr.add(s);
+        }
+        copy.setTrSettingsRows(tr);
         return copy;
     }
 
     private Map<String, String> storedMap(Long id) {
         Map<String, String> m = new LinkedHashMap<>();
         formulaRepo.findByParameterSetId(id).forEach(f -> m.put(f.getCode(), f.getExpression()));
-        return AssemblyFormulas.custom(m);
+        Map<String, String> out = new LinkedHashMap<>(AssemblyFormulas.custom(m));
+        out.putAll(TrFormulas.custom(m));
+        return out;
     }
 
-    private static Map<String, String> snapshot(List<PayrollFormula> current) {
+    private static Map<String, String> snapshot(List<PayrollFormula> current, ParameterSet ps) {
         Map<String, String> m = new LinkedHashMap<>();
-        for (String code : AssemblyFormulas.CODES) m.put(code, AssemblyFormulas.defaultOf(code));
+        for (String code : allCodes()) m.put(code, defaultOf(code, ps));
         current.forEach(f -> m.put(f.getCode(), f.getExpression()));
         return m;
+    }
+
+    private static boolean isTr(String code) { return TrFormulas.CODES.contains(code); }
+    private static boolean known(String code) { return AssemblyFormulas.CODES.contains(code) || isTr(code); }
+    private static String method(ParameterSet ps) { return ps.trSettings() == null ? null : ps.trSettings().getGrossUpMethod(); }
+    private static String defaultOf(String code, ParameterSet ps) {
+        return isTr(code) ? TrFormulas.defaultOf(code, method(ps)) : AssemblyFormulas.defaultOf(code);
+    }
+    private static List<String> validate(String code, String e) {
+        return isTr(code) ? TrFormulas.validate(code, e) : AssemblyFormulas.validate(code, e);
+    }
+    private static List<String> allCodes() {
+        List<String> l = new ArrayList<>(AssemblyFormulas.CODES); l.addAll(TrFormulas.CODES); return l;
     }
 
     private ParameterSet find(Long id) {
