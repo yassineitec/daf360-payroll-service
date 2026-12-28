@@ -89,6 +89,9 @@ class PayrollFormulaServiceTrPreviewTest {
         PreviewResult r = res.get(0);
         assertThat(r.error()).isNull();
         assertThat(r.before().tr()).hasSize(1);
+        assertThat(r.before().tr().get(0).cnssExcessEmployee()).isNotNull();
+        assertThat(r.before().tr().get(0).cnssExcessEmployer()).isNotNull();
+        assertThat(r.before().tr().get(0).cnssExcessEmployer().signum()).isPositive();
         assertThat(r.after().tr().get(0).variables()).containsKey("TR_BRUT_LIGNE");
         assertThat(r.after().tr().get(0).variables().get("TR_BRUT_LIGNE"))
                 .isNotEqualByComparingTo(r.before().tr().get(0).variables().get("TR_BRUT_LIGNE"));

@@ -110,8 +110,8 @@ public class PayrollTrSettingsService {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("Méthode brut TR", v.grossUpMethod());
         m.put("Jours mois complet", String.valueOf(v.fullMonthDays()));
-        m.put("Valeur faciale / jour", v.faceValuePerDay() == null ? "auto" : v.faceValuePerDay().toPlainString());
-        m.put("Part exonérée CNSS / jour", v.cnssExemptPerDay() == null ? null : v.cnssExemptPerDay().toPlainString());
+        m.put("Valeur faciale / jour", v.faceValuePerDay() == null ? "auto" : v.faceValuePerDay().stripTrailingZeros().toPlainString());
+        m.put("Part exonérée CNSS / jour", v.cnssExemptPerDay() == null ? null : v.cnssExemptPerDay().stripTrailingZeros().toPlainString());
         m.put("CNSS excédent", v.cnssExcessMode());
         m.put("Régularisation décembre", String.valueOf(v.settleCnssInDecember()));
         return m;

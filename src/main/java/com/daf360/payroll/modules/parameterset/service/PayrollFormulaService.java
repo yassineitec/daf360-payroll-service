@@ -154,7 +154,8 @@ public class PayrollFormulaService {
 
     private static PreviewSide side(PayrollResult r) {
         List<TrLineSide> tr = r.netGarantiLines() == null ? List.of() : r.netGarantiLines().stream()
-                .map(l -> new TrLineSide(l.rubrique() == null ? null : l.rubrique().getCode(), l.variables(), l.irppPart(), l.cssPart()))
+                .map(l -> new TrLineSide(l.rubrique() == null ? null : l.rubrique().getCode(), l.variables(), l.irppPart(), l.cssPart(),
+                        l.cnssExcessEmployee(), l.cnssExcessEmployer()))
                 .toList();
         return new PreviewSide(r.formulaVariables(), r.gross(), r.taxableBase(), r.netInHand(), r.loadedCost(), r.baseGross(), tr);
     }

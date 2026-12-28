@@ -32,7 +32,12 @@ public final class PayrollFormulaDtos {
                                  com.daf360.payroll.modules.parameterset.dto.PayrollTrSettingsDtos.TrSettingsValues trSettings) {
         public PreviewRequest(List<FormulaInput> formulas, List<PreviewCase> cases) { this(formulas, cases, null); }
     }
-    public record TrLineSide(String rubriqueCode, Map<String, BigDecimal> variables, BigDecimal irppPart, BigDecimal cssPart) {}
+    public record TrLineSide(String rubriqueCode, Map<String, BigDecimal> variables, BigDecimal irppPart, BigDecimal cssPart,
+                             BigDecimal cnssExcessEmployee, BigDecimal cnssExcessEmployer) {
+        public TrLineSide(String rubriqueCode, Map<String, BigDecimal> variables, BigDecimal irppPart, BigDecimal cssPart) {
+            this(rubriqueCode, variables, irppPart, cssPart, null, null);
+        }
+    }
     public record PreviewSide(Map<String, BigDecimal> variables, BigDecimal brutMensuel, BigDecimal baseImposable,
                               BigDecimal net, BigDecimal coutCharge, BigDecimal salaireBase, List<TrLineSide> tr) {
         public PreviewSide(Map<String, BigDecimal> variables, BigDecimal brutMensuel, BigDecimal baseImposable,
