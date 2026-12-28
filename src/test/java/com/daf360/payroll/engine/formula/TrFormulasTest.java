@@ -53,4 +53,9 @@ class TrFormulasTest {
         assertThat(TrFormulas.custom(Map.of("TR_NET", " TR_JOURS * 10 ", "NET", "1", "TR_RETENUE", " ")))
                 .containsExactly(Map.entry("TR_NET", "TR_JOURS * 10"));
     }
+
+    @Test void selfReferenceHasItsOwnMessage() {
+        assertThat(TrFormulas.validate("TR_RETENUE", "TR_RETENUE + 1")).singleElement()
+                .asString().contains("ne peut pas s'utiliser elle-même");
+    }
 }

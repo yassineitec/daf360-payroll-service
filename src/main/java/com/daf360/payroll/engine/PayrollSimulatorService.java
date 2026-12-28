@@ -208,7 +208,7 @@ public class PayrollSimulatorService {
      *                        When given (with payMonth), the year's income is projected like Sage does:
      *                        priorTaxableYtd + taxable × months left (payMonth..December), and the month
      *                        bears its share of the IRPP of that projected year.
-     * @param grossUp         meal voucher gross-up method ({@code trGrossMethod}), null = {@link GrossUpMethod#ONE_PASS}.
+     * @param grossUp         meal voucher gross-up method ({@code trGrossMethod}), null = {@link GrossUpMethod#NET_CONTRACTUEL} (the Sage rule).
      * @param voucherDays     meal voucher days earned this month (null = {@value #FULL_VOUCHER_DAYS}, a full month).
      * @param tr              meal voucher rule settings, null = {@link TrRule#DEFAULT}.
      * @param priorIrppYtd    IRPP already withheld this year before {@code payMonth} (« IRPP déjà retenu »).
@@ -810,8 +810,10 @@ public class PayrollSimulatorService {
                 // charges when the excess is added to the social base (NONE: not computed at all).
                 BigDecimal excessBase = BigDecimal.ZERO, excessEe = BigDecimal.ZERO, excessEr = BigDecimal.ZERO;
                 if (cnssMode != TrCnssExcessMode.NONE) {
+                    // legacy fallback from the engine's own withheld amount, not from a custom TR_RETENUE / TR_NET
+                    BigDecimal legacyWithheld = balance ? options.voucherNet(amount) : amount;
                     excessBase = formula(customTr, TrFormulas.TR_BASE_EXCEDENT, tv,
-                            options.cnssExcessBase(withheld)).max(BigDecimal.ZERO);
+                            options.cnssExcessBase(legacyWithheld)).max(BigDecimal.ZERO);
                     if (excessBase.signum() > 0) {
                         Charges before = chargesOn(socialBase.add(excessBaseTotal), ordinaryRates, contractType, joursTravailes);
                         Charges after = chargesOn(socialBase.add(excessBaseTotal).add(excessBase),

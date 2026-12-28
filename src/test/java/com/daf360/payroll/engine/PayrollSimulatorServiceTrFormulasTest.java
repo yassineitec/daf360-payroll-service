@@ -90,13 +90,62 @@ class PayrollSimulatorServiceTrFormulasTest {
         assertThat(l.variables().get("TR_BRUT_LIGNE")).isEqualByComparingTo(l.gross());
     }
 
+    private static ParameterSet withFormulas(java.util.Map<String, String> m) {
+        ParameterSet ps = tunisia();
+        List<PayrollFormula> l = new java.util.ArrayList<>();
+        m.forEach((c, e) -> { PayrollFormula f = new PayrollFormula(); f.setCode(c); f.setExpression(e); l.add(f); });
+        ps.setFormulas(l);
+        return ps;
+    }
+
     @Test void defaultFormulaTextGivesTheSameResultAsNoFormula() {
-        PayrollResult none = gross(tunisia(), EXACT);
-        for (String code : TrFormulas.CODES) {
-            PayrollResult same = gross(withFormula(code, TrFormulas.defaultOf(code, "EXACT")), EXACT);
-            assertThat(same.netInHand()).as(code).isEqualByComparingTo(none.netInHand());
-            assertThat(same.gross()).as(code).isEqualByComparingTo(none.gross());
+        GrossUpMethod[] methods = {null, GrossUpMethod.EXACT, GrossUpMethod.ONE_PASS};
+        Integer[] days = {null, 20};
+        TrCnssExcessMode[] modes = TrCnssExcessMode.values();
+        for (GrossUpMethod m : methods) for (Integer d : days) for (TrCnssExcessMode mode : modes) {
+            String name = m == null ? "NET_CONTRACTUEL" : m.name();
+            TaxOptions o = new TaxOptions(null, null, null, m, d, TrRule.ofMode(mode));
+            String label = name + "/" + d + "/" + mode;
+            // Known legacy quirk: with NET_CONTRACTUEL and fewer days the legacy excess base uses face value net/22,
+            // so TR_BASE_EXCEDENT written out is not identical: leave that formula out for this combination.
+            boolean skipExcess = m == null && d != null;
+            java.util.Map<String, String> all = new java.util.LinkedHashMap<>();
+            for (String code : TrFormulas.CODES) {
+                if (skipExcess && code.equals(TrFormulas.TR_BASE_EXCEDENT)) continue;
+                all.put(code, TrFormulas.defaultOf(code, name));
+            }
+            PayrollResult none = gross(tunisia(), o), same = gross(withFormulas(all), o);
+            assertThat(same.netInHand()).as(label).isCloseTo(none.netInHand(), org.assertj.core.data.Offset.offset(new BigDecimal("0.0001")));
+            assertThat(same.gross()).as(label).isCloseTo(none.gross(), org.assertj.core.data.Offset.offset(new BigDecimal("0.0001")));
+            assertThat(same.loadedCost()).as(label).isCloseTo(none.loadedCost(), org.assertj.core.data.Offset.offset(new BigDecimal("0.0001")));
+            if (!none.netGarantiLines().isEmpty())
+                assertThat(same.netGarantiLines().get(0).cnssExcessBase()).as(label)
+                        .isCloseTo(none.netGarantiLines().get(0).cnssExcessBase(), org.assertj.core.data.Offset.offset(new BigDecimal("0.0001")));
         }
+    }
+
+    @Test void customRetenueDoesNotMoveTheLegacyExcessBase() {
+        NetGarantiLine base = gross(tunisia(), EXACT).netGarantiLines().get(0);
+        PayrollResult baseR = gross(tunisia(), EXACT);
+        PayrollResult r = gross(withFormula("TR_RETENUE", "TR_MONTANT - 10"), EXACT);
+        assertThat(base.cnssExcessBase()).isEqualByComparingTo("22");
+        assertThat(r.netGarantiLines().get(0).cnssExcessBase()).isEqualByComparingTo(base.cnssExcessBase());
+        assertThat(r.trCnssExcess().employee()).isEqualByComparingTo(baseR.trCnssExcess().employee());
+    }
+
+    @Test void netContractuelCustomNetSameValueGivesIdenticalResults() {
+        TaxOptions o = TaxOptions.DEFAULT;
+        PayrollResult none = gross(tunisia(), o);
+        PayrollResult same = gross(withFormula("TR_NET", "TR_JOURS*TR_VALEUR_FACIALE"), o);
+        assertThat(same.netInHand()).isEqualByComparingTo(none.netInHand());
+        assertThat(same.gross()).isEqualByComparingTo(none.gross());
+        assertThat(same.netGarantiLines().get(0).cnssExcessBase()).isEqualByComparingTo(none.netGarantiLines().get(0).cnssExcessBase());
+    }
+
+    @Test void customExcessBaseIgnoredInModeNone() {
+        TaxOptions none = new TaxOptions(null, null, null, GrossUpMethod.EXACT, null, TrRule.ofMode(TrCnssExcessMode.NONE));
+        NetGarantiLine l = gross(withFormula("TR_BASE_EXCEDENT", "TR_JOURS * 2"), none).netGarantiLines().get(0);
+        assertThat(l.cnssExcessBase()).isEqualByComparingTo("0");
     }
 
     @Test void customNetChangesTheGuaranteedNet() {

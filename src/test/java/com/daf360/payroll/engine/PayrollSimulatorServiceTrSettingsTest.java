@@ -79,8 +79,17 @@ class PayrollSimulatorServiceTrSettingsTest {
     }
 
     @Test void noRowMeansTodaysResult() {
-        ParameterSet withEmpty = tunisia(); withEmpty.setTrSettingsRows(Set.of());
-        assertThat(gross(withEmpty, TaxOptions.DEFAULT)).isEqualTo(gross(tunisia(), TaxOptions.DEFAULT));
+        ParameterSet noRow = tunisia();
+        ParameterSet nullRow = tunisia(); nullRow.setTrSettingsRows(Set.of(settings(null, null, null, null)));
+        PayrollResult a = gross(noRow, TaxOptions.DEFAULT), b = gross(nullRow, TaxOptions.DEFAULT);
+        assertThat(b.netInHand()).isEqualByComparingTo(a.netInHand());
+        assertThat(b.gross()).isEqualByComparingTo(a.gross());
+        assertThat(b.loadedCost()).isEqualByComparingTo(a.loadedCost());
+        assertThat(b.irppAmount()).isEqualByComparingTo(a.irppAmount());
+        NetGarantiLine la = a.netGarantiLines().get(0), lb = b.netGarantiLines().get(0);
+        assertThat(lb.gross()).isEqualByComparingTo(la.gross());
+        assertThat(lb.net()).isEqualByComparingTo(la.net());
+        assertThat(lb.cnssExcessBase()).isEqualByComparingTo(la.cnssExcessBase());
     }
 
     @Test void savedMethodIsUsedWhenRequestHasNone() {
@@ -112,5 +121,12 @@ class PayrollSimulatorServiceTrSettingsTest {
         NetGarantiLine l = gross(ps, TaxOptions.DEFAULT).netGarantiLines().get(0);
         assertThat(l.cnssApplied()).isTrue();
         assertThat(l.cnssExcessBase()).isEqualByComparingTo("22");
+    }
+
+    @Test void computeFromNetWithSavedFullMonthDaysTreatsThemAsFullVoucher() {
+        ParameterSet ps = tunisia(); ps.setTrSettingsRows(Set.of(settings("EXACT", 18, null, null)));
+        PayrollResult r = simulator.computeFromNet(new BigDecimal("1500"), ps, rates(), List.of(), List.of(TR),
+                "CDI", 22, false, 0, new TaxOptions(null, null, null, null, 18));
+        assertThat(r.netGarantiLines().get(0).net()).isEqualByComparingTo("198");
     }
 }

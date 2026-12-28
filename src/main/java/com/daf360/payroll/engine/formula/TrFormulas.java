@@ -96,9 +96,11 @@ public final class TrFormulas {
         Set<String> allowed = allowedNames(code);
         for (String name : parsed.variables()) {
             if (allowed.contains(name)) continue;
-            if (CODES.contains(name)) errors.add(name + " est calculée après " + code + " : elle ne peut pas être utilisée ici");
+            if (name.equals(code)) errors.add(code + " ne peut pas s'utiliser elle-même");
+            else if (CODES.contains(name)) errors.add(name + " est calculée après " + code + " : elle ne peut pas être utilisée ici");
             else if (ENGINE.contains(name)) errors.add(name + " est calculée par le moteur à partir de cette formule : interdite dans " + code);
             else if (!KNOWN.contains(name)) errors.add("Variable inconnue : " + name);
+            else errors.add("Variable non autorisée dans " + code + " : " + name);
         }
         if (!errors.isEmpty()) return errors;
         Map<String, BigDecimal> values = controlValues();
