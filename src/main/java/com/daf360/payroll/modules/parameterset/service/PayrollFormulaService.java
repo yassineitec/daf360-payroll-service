@@ -1,0 +1,159 @@
+package com.daf360.payroll.modules.parameterset.service;
+
+import com.daf360.payroll.engine.PayrollSimulatorService;
+import com.daf360.payroll.engine.PayrollSimulatorService.PayrollResult;
+import com.daf360.payroll.engine.formula.AssemblyFormulaException;
+import com.daf360.payroll.engine.formula.AssemblyFormulas;
+import com.daf360.payroll.modules.confighistory.ConfigHistoryRecorder;
+import com.daf360.payroll.modules.parameterset.dto.PayrollFormulaDtos.*;
+import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
+import com.daf360.payroll.modules.parameterset.entity.PayrollFormula;
+import com.daf360.payroll.modules.parameterset.repository.ParameterSetRepository;
+import com.daf360.payroll.modules.parameterset.repository.PayrollFormulaRepository;
+import org.springframework.beans.BeanUtils;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.*;
+
+/** Formules d'assemblage d'un jeu de paramètres : lecture, enregistrement (tout statut), aperçu. */
+@Service
+public class PayrollFormulaService {
+
+    private final ParameterSetRepository paramSetRepo;
+    private final PayrollFormulaRepository formulaRepo;
+    private final ConfigHistoryRecorder history;
+    private final ParameterSetService parameterSetService;
+    private final PayrollSimulatorService simulator;
+
+    public PayrollFormulaService(ParameterSetRepository paramSetRepo, PayrollFormulaRepository formulaRepo,
+                                 ConfigHistoryRecorder history, ParameterSetService parameterSetService,
+                                 PayrollSimulatorService simulator) {
+        this.paramSetRepo = paramSetRepo; this.formulaRepo = formulaRepo; this.history = history;
+        this.parameterSetService = parameterSetService; this.simulator = simulator;
+    }
+
+    @Transactional(readOnly = true)
+    public FormulasResponse get(Long parameterSetId) {
+        ParameterSet ps = find(parameterSetId);
+        Map<String, String> stored = storedMap(parameterSetId);
+        List<FormulaView> formulas = AssemblyFormulas.CODES.stream().map(code -> {
+            String custom = stored.get(code);
+            return new FormulaView(code, custom != null ? custom : AssemblyFormulas.defaultOf(code),
+                    AssemblyFormulas.defaultOf(code), custom != null, List.copyOf(AssemblyFormulas.allowedNames(code)));
+        }).toList();
+        List<VariableView> variables = AssemblyFormulas.VARIABLES.stream()
+                .map(v -> new VariableView(v.code(), v.labelFr(), v.labelEn(), v.definitionFr(), v.configLink())).toList();
+        return new FormulasResponse(ps.getId(), ps.getStatus(), formulas, variables);
+    }
+
+    @Transactional
+    public FormulasResponse save(Long parameterSetId, Long userId, List<FormulaInput> inputs) {
+        ParameterSet ps = find(parameterSetId);
+        List<String> errors = new ArrayList<>();
+        Map<String, String> wanted = new LinkedHashMap<>();
+        for (FormulaInput in : inputs == null ? List.<FormulaInput>of() : inputs) {
+            String e = in.expression() == null ? "" : in.expression().trim();
+            if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) { wanted.put(in.code(), null); continue; }
+            for (String err : AssemblyFormulas.validate(in.code(), e)) errors.add(in.code() + " : " + err);
+            wanted.put(in.code(), e);
+        }
+        if (!errors.isEmpty()) throw new AssemblyFormulaException(String.join(" ; ", errors));
+
+        List<PayrollFormula> current = formulaRepo.findByParameterSetId(parameterSetId);
+        Map<String, PayrollFormula> byCode = new HashMap<>();
+        current.forEach(f -> byCode.put(f.getCode(), f));
+        Map<String, String> before = snapshot(current);
+        List<PayrollFormula> toSave = new ArrayList<>();
+        List<PayrollFormula> toDelete = new ArrayList<>();
+        wanted.forEach((code, expr) -> {
+            PayrollFormula f = byCode.get(code);
+            if (expr == null) { if (f != null) toDelete.add(f); return; }
+            if (f == null) { f = new PayrollFormula(); f.setParameterSetId(parameterSetId); f.setCode(code); }
+            if (expr.equals(f.getExpression())) return;
+            f.setExpression(expr); f.setUpdatedBy(userId); f.setUpdatedAt(OffsetDateTime.now());
+            toSave.add(f);
+        });
+        if (!toDelete.isEmpty()) formulaRepo.deleteAll(toDelete);
+        if (!toSave.isEmpty()) formulaRepo.saveAll(toSave);
+
+        Map<String, String> after = new LinkedHashMap<>(before);
+        wanted.forEach((code, expr) -> after.put(code, expr == null ? AssemblyFormulas.defaultOf(code) : expr));
+        history.record(ConfigHistoryRecorder.PARAMETER_SET, ps.getId(), ps.getPaysId(),
+                "v" + ps.getVersion() + " · " + ps.getFiscalYear(), "UPDATE_FORMULAS",
+                ConfigHistoryRecorder.diff(before, after), null, false);
+        return get(parameterSetId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PreviewResult> preview(Long parameterSetId, PreviewRequest req) {
+        ParameterSet stored = find(parameterSetId);
+        Map<String, String> proposed = new LinkedHashMap<>(stored.customFormulas());
+        for (FormulaInput in : req.formulas() == null ? List.<FormulaInput>of() : req.formulas()) {
+            String e = in.expression() == null ? "" : in.expression().trim();
+            if (e.isEmpty() || e.equals(AssemblyFormulas.defaultOf(in.code()))) proposed.remove(in.code());
+            else proposed.put(in.code(), e);
+        }
+        ParameterSet candidate = detachedWith(stored, proposed);
+        List<PreviewResult> out = new ArrayList<>();
+        for (PreviewCase c : req.cases() == null ? List.<PreviewCase>of() : req.cases()) {
+            PreviewSide before;
+            try { before = side(run(stored, c)); }
+            catch (RuntimeException e) { out.add(new PreviewResult(c.label(), null, null, e.getMessage())); continue; }
+            try { out.add(new PreviewResult(c.label(), before, side(run(candidate, c)), null)); }
+            catch (AssemblyFormulaException e) { out.add(new PreviewResult(c.label(), before, null, e.getMessage())); }
+        }
+        return out;
+    }
+
+    private PayrollResult run(ParameterSet ps, PreviewCase c) {
+        String contract = c.contractType() == null ? "CDI" : c.contractType();
+        var rates = parameterSetService.loadRates(ps.getId());
+        var benefits = List.<com.daf360.payroll.modules.parameterset.entity.BenefitCatalogue>of();
+        var rubriques = parameterSetService.loadRubriques(ps.getId());
+        boolean married = Boolean.TRUE.equals(c.married());
+        int children = c.children() == null ? 0 : c.children();
+        return "NET_TO_BRUT".equals(c.direction())
+                ? simulator.computeFromNet(c.amount(), ps, rates, benefits, rubriques, contract, 22, married, children,
+                        PayrollSimulatorService.TaxOptions.DEFAULT)
+                : simulator.computeFromGross(c.amount(), ps, rates, benefits, rubriques, contract, 22, married, children,
+                        PayrollSimulatorService.TaxOptions.DEFAULT);
+    }
+
+    private static PreviewSide side(PayrollResult r) {
+        return new PreviewSide(r.formulaVariables(), r.gross(), r.taxableBase(), r.netInHand(), r.loadedCost(), r.baseGross());
+    }
+
+    /** Copie non gérée par JPA du jeu, avec les formules proposées : rien n'est jamais écrit. */
+    private static ParameterSet detachedWith(ParameterSet stored, Map<String, String> formulas) {
+        ParameterSet copy = new ParameterSet();
+        BeanUtils.copyProperties(stored, copy, "formulas");
+        List<PayrollFormula> list = new ArrayList<>();
+        formulas.forEach((code, expr) -> {
+            PayrollFormula f = new PayrollFormula();
+            f.setParameterSetId(stored.getId()); f.setCode(code); f.setExpression(expr);
+            list.add(f);
+        });
+        copy.setFormulas(list);
+        return copy;
+    }
+
+    private Map<String, String> storedMap(Long id) {
+        Map<String, String> m = new LinkedHashMap<>();
+        formulaRepo.findByParameterSetId(id).forEach(f -> m.put(f.getCode(), f.getExpression()));
+        return AssemblyFormulas.custom(m);
+    }
+
+    private static Map<String, String> snapshot(List<PayrollFormula> current) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (String code : AssemblyFormulas.CODES) m.put(code, AssemblyFormulas.defaultOf(code));
+        current.forEach(f -> m.put(f.getCode(), f.getExpression()));
+        return m;
+    }
+
+    private ParameterSet find(Long id) {
+        return paramSetRepo.findById(id).orElseThrow(() -> new NoSuchElementException("Jeu de paramètres introuvable : " + id));
+    }
+}
