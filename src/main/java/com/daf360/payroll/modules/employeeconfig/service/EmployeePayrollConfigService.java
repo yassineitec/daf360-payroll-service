@@ -147,7 +147,9 @@ public class EmployeePayrollConfigService {
                 f == null ? null : f.childrenCount());
         EngineInputs in = engineInputs(profileUserId, "net", form);
         BigDecimal gross = toWorkingCurrency(in.cfg().paysId(), req.grossSalary(), req.inputCurrency()).amount();
-        return new CalculateNetResponse(simulatorNet(in, gross), in.taxMonths(), in.hireDateUsed());
+        PayrollSimulatorService.PayrollResult result = simulateFromGross(in, gross);
+        // result.gross() is the payslip gross: the base typed in + the country's fixed items.
+        return new CalculateNetResponse(result.netInHand(), result.gross(), in.taxMonths(), in.hireDateUsed());
     }
 
     public CalculateNetResponse calculateNet(Long profileUserId, BigDecimal grossSalary, String inputCurrency) {
@@ -188,7 +190,7 @@ public class EmployeePayrollConfigService {
                 : result.baseGross();
         return new CalculateGrossResponse(
                 gross.setScale(2, java.math.RoundingMode.HALF_UP), result.netInHand(), result.convergenceOk(),
-                in.taxMonths(), in.hireDateUsed());
+                result.gross(), in.taxMonths(), in.hireDateUsed());
     }
 
     /** Ce qu'il faut au moteur pour un collaborateur : sa config (formulaire, sinon enregistrée)
@@ -466,7 +468,7 @@ public class EmployeePayrollConfigService {
                 EngineInputs in = engineInputs(profileUserId, "net",
                         new CalculationFormValues(req.paysId(), contract,
                                 req.selectedBenefitCodes() != null ? req.selectedBenefitCodes() : List.of(), null, null));
-                net = simulatorNet(in, gross.amount());
+                net = simulateFromGross(in, gross.amount()).netInHand();
             } catch (RuntimeException ex) {
                 log.warn("upsert: net non recalculé pour l'employé {} ({}), valeur transmise conservée",
                         profileUserId, ex.getMessage());
@@ -550,13 +552,14 @@ public class EmployeePayrollConfigService {
                 && existing.getInputAmountOriginal().compareTo(req.currentGrossSalary()) != 0;
     }
 
-    /** Gross (the base gross typed in, in the working currency) → net in hand, by the
+    /** Gross (the base gross typed in, in the working currency) → payslip result (net in
+     *  hand, payslip gross), by the
      *  simulator: the inverse of {@link #calculateGross}'s computeFromNet, same defaults
      *  (default rules; tax period = months paid this year from the RH hire date, see
      *  {@link #taxMonthsFor}), same engine as the Simulateur screen. */
-    private BigDecimal simulatorNet(EngineInputs in, BigDecimal grossInWorkingCurrency) {
+    private PayrollSimulatorService.PayrollResult simulateFromGross(EngineInputs in, BigDecimal grossInWorkingCurrency) {
         // Full year: the historical call (unchanged); a hire of this year: its months paid only.
-        PayrollSimulatorService.PayrollResult r = in.taxMonths() >= 12
+        return in.taxMonths() >= 12
                 ? simulatorService.computeFromGross(
                         grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
                         in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
@@ -564,7 +567,6 @@ public class EmployeePayrollConfigService {
                         grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
                         in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
                         in.taxMonths());
-        return r.netInHand();
     }
 
     /**
