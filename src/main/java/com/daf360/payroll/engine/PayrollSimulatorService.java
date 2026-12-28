@@ -1,5 +1,8 @@
 package com.daf360.payroll.engine;
 
+import com.daf360.payroll.engine.formula.AssemblyExpression;
+import com.daf360.payroll.engine.formula.AssemblyFormulaException;
+import com.daf360.payroll.engine.formula.AssemblyFormulas;
 import com.daf360.payroll.modules.parameterset.entity.BenefitCatalogue;
 import com.daf360.payroll.modules.parameterset.entity.ParameterSet;
 import com.daf360.payroll.modules.parameterset.entity.PayrollRubrique;
@@ -10,7 +13,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Orchestrates the 5-strata payroll calculation:
@@ -581,6 +586,10 @@ public class PayrollSimulatorService {
         // it once here so every downstream figure (and the gross reported in the result) is a
         // normal currency amount, not e.g. 242.7723279758915118027.
         gross = gross.setScale(SCALE, RoundingMode.HALF_UP);
+        // Assembly formulas: the salary given (or found by the solver), before the meal-voucher gross is added
+        // to `gross` below; custom formulas of the parameter set (none = the computation below, unchanged).
+        final BigDecimal baseSalary = gross;
+        final Map<String, String> customFormulas = ps.customFormulas();
 
         // TAXABLE_BASE2 charges (e.g. Tunisia's CSS) are computed after IRPP on the
         // post-abattement/family-deduction base, not on gross — see below. Keep them out of
@@ -661,6 +670,30 @@ public class PayrollSimulatorService {
                 .add(taxableBenefits)
                 .add(taxableCredit)
                 .setScale(SCALE, RoundingMode.HALF_UP);
+        // Variables of the assembly formulas, salary part (meal voucher not yet added).
+        Map<String, BigDecimal> salaryVars = new LinkedHashMap<>();
+        salaryVars.put("SALAIRE_BASE", baseSalary);
+        salaryVars.put("GAINS_SOUMIS_COTIS", socialChargeAdj);
+        salaryVars.put("GAINS_IMPOSABLES", taxableCredit);
+        salaryVars.put("GAINS_NON_IMPOSABLES", nonTaxableCredit);
+        salaryVars.put("GAINS_PAYES_EMPLOYEUR", employerPaidCredit);
+        salaryVars.put("AVANTAGES_IMPOSABLES", taxableBenefits);
+        salaryVars.put("AVANTAGES_NON_IMPOSABLES", nonTaxableBenefits);
+        salaryVars.put("RETENUES", totalDebit);
+        salaryVars.put("PART_SAL_RUBRIQUES", employeeShareTotal);
+        salaryVars.put("PART_PAT_RUBRIQUES", employerShareTotal);
+        salaryVars.put("COTIS_SAL", employeeCharges);
+        salaryVars.put("COTIS_PAT", employerCharges);
+        salaryVars.put("TR_BRUT", BigDecimal.ZERO);
+        salaryVars.put("TR_IMPOSABLE", BigDecimal.ZERO);
+        if (customFormulas.containsKey(AssemblyFormulas.BASE_IMPOSABLE)) {
+            // custom taxable base of the salary: the IRPP / CSS below (and the meal-voucher gross-up) start from it
+            Map<String, BigDecimal> v = new LinkedHashMap<>(salaryVars);
+            v.put(AssemblyFormulas.BRUT_MENSUEL, formula(customFormulas, AssemblyFormulas.BRUT_MENSUEL, v,
+                    baseSalary.add(socialChargeAdj)));
+            taxableBase = formula(customFormulas, AssemblyFormulas.BASE_IMPOSABLE, v, taxableBase);
+        }
+        final BigDecimal salaryTaxableBase = taxableBase;
 
         // Strata 2 — IRPP (annualized base2, see irppOn)
         Irpp irppCalc = irppOn(taxableBase, ps, isMarried, children, months);
@@ -673,6 +706,8 @@ public class PayrollSimulatorService {
         // other charge, for the loaded-cost total.
         Base2Charges base2Charges = base2Charges(irppCalc, base2Rates);
         BigDecimal base2EmployeeTotal = base2Charges.employee();
+        // final employee CSS (variable CSS of the formulas): + the CSS the meal-voucher gross adds below
+        BigDecimal reportedCss = base2EmployeeTotal;
         employerCharges = employerCharges.add(base2Charges.employer());
 
         // Strata 1 — Net in hand
@@ -770,6 +805,7 @@ public class PayrollSimulatorService {
             }
 
             if (!netGarantiLines.isEmpty()) {
+                reportedCss = runningBase2.employee();  // = initial CSS + Σ cssPart
                 BigDecimal base2ErDelta = runningBase2.employer().subtract(base2Charges.employer());
                 BigDecimal irppDelta = runningIrpp.monthly().subtract(irpp);
                 // CNSS on the excess applied on this payslip only in MONTHLY mode.
@@ -816,12 +852,48 @@ public class PayrollSimulatorService {
         // Reported gross = the payslip BRUT: the gross given + the gains subject to social charges (PR PRES,
         // PR TRANS, primes…) + the meal-voucher gross added above.
         BigDecimal reportedGross = gross.add(socialChargeAdj).setScale(SCALE, RoundingMode.HALF_UP);
+
+        // Assembly formulas: final variables of the month; custom formulas replace the engine's values.
+        Map<String, BigDecimal> vars = new LinkedHashMap<>(salaryVars);
+        vars.put("RETENUES", totalDebit);
+        vars.put("COTIS_PAT", employerCharges);
+        BigDecimal trGross = netGarantiLines.stream().map(NetGarantiLine::gross).reduce(BigDecimal.ZERO, BigDecimal::add);
+        vars.put("TR_BRUT", trGross);
+        vars.put("TR_IMPOSABLE", taxableBase.subtract(salaryTaxableBase));
+        vars.put("IRPP", irpp);
+        vars.put("CSS", reportedCss);
+        vars.put("REGUL_TR", trCnss != null && trCnss.settledEmployee() != null ? trCnss.settledEmployee() : BigDecimal.ZERO);
+        if (!customFormulas.isEmpty()) {
+            reportedGross = formula(customFormulas, AssemblyFormulas.BRUT_MENSUEL, vars, reportedGross);
+            vars.put(AssemblyFormulas.BRUT_MENSUEL, reportedGross);
+            if (customFormulas.containsKey(AssemblyFormulas.BASE_IMPOSABLE)) {
+                taxableBase = formula(customFormulas, AssemblyFormulas.BASE_IMPOSABLE, vars, taxableBase);
+                netTaxable = taxableBase;
+            }
+            vars.put(AssemblyFormulas.BASE_IMPOSABLE, taxableBase);
+            netInHand = formula(customFormulas, AssemblyFormulas.NET, vars, netInHand);
+            vars.put(AssemblyFormulas.NET, netInHand);
+            loadedCost = formula(customFormulas, AssemblyFormulas.COUT_CHARGE, vars, loadedCost);
+        }
+        vars.keySet().removeAll(AssemblyFormulas.CODES);
         return new PayrollResult(
                 netInHand, netTaxable, taxableBase, reportedGross, loadedCost,
                 irpp, reportedEmployeeCharges, employerCharges,
                 taxableCredit.add(nonTaxableCredit), totalDebit, employerShareTotal,
                 iterations, convergenceOk,
-                eval.evaluatedRubriques(), List.copyOf(netGarantiLines), trCnss);
+                eval.evaluatedRubriques(), List.copyOf(netGarantiLines), trCnss, vars);
+    }
+
+    /** Custom formula {@code code} if the parameter set has one, else the engine's value; result at SCALE. */
+    private static BigDecimal formula(Map<String, String> custom, String code, Map<String, BigDecimal> vars,
+                                      BigDecimal engineValue) {
+        String expression = custom.get(code);
+        if (expression == null) return engineValue;
+        try {
+            return AssemblyExpression.parse(expression).evaluate(vars).setScale(SCALE, RoundingMode.HALF_UP);
+        } catch (AssemblyFormulaException | ArithmeticException e) {
+            throw new AssemblyFormulaException("Formule " + code + " invalide : " + e.getMessage());
+        }
     }
 
     private record Charges(BigDecimal employee, BigDecimal employer) {}
@@ -1083,8 +1155,27 @@ public class PayrollSimulatorService {
             /** « Net garanti » items applied (meal voucher), with their gross-up breakdown. */
             List<NetGarantiLine> netGarantiLines,
             /** CNSS on the meal voucher excess (null: mode NONE or no voucher). */
-            TrCnssExcess trCnssExcess
+            TrCnssExcess trCnssExcess,
+            /** Variables des formules d'assemblage (valeurs finales du mois) ; vide pour un résultat construit à la main. */
+            Map<String, BigDecimal> formulaVariables
     ) {
+        public PayrollResult {
+            formulaVariables = formulaVariables == null ? Map.of() : Map.copyOf(formulaVariables);
+        }
+
+        /** Résultat sans variables de formules (compatibilité). */
+        public PayrollResult(BigDecimal netInHand, BigDecimal netTaxable, BigDecimal taxableBase,
+                             BigDecimal gross, BigDecimal loadedCost, BigDecimal irppAmount,
+                             BigDecimal employeeCharges, BigDecimal employerCharges,
+                             BigDecimal rubriquesCredit, BigDecimal rubriquesDebit,
+                             BigDecimal employerShareRubriques, int iterationsUsed, boolean convergenceOk,
+                             List<TopologicalEvaluator.EvaluatedRubrique> evaluatedRubriques,
+                             List<NetGarantiLine> netGarantiLines, TrCnssExcess trCnssExcess) {
+            this(netInHand, netTaxable, taxableBase, gross, loadedCost, irppAmount, employeeCharges,
+                    employerCharges, rubriquesCredit, rubriquesDebit, employerShareRubriques,
+                    iterationsUsed, convergenceOk, evaluatedRubriques, netGarantiLines, trCnssExcess, Map.of());
+        }
+
         /**
          * The gross the engine was given (the « salaire brut » to type in): {@link #gross} — the payslip
          * BRUT — less the gains subject to social charges (PR PRES, PR TRANS, primes) and the meal-voucher
@@ -1092,6 +1183,8 @@ public class PayrollSimulatorService {
          * are counted twice.
          */
         public BigDecimal baseGross() {
+            BigDecimal fromFormulas = formulaVariables.get("SALAIRE_BASE");
+            if (fromFormulas != null) return fromFormulas.setScale(SCALE, RoundingMode.HALF_UP);
             BigDecimal added = BigDecimal.ZERO;
             for (TopologicalEvaluator.EvaluatedRubrique er : evaluatedRubriques) {
                 PayrollRubrique r = er.rubrique();
