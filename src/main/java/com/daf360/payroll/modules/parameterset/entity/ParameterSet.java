@@ -112,4 +112,24 @@ public class ParameterSet {
         if (formulas != null) for (PayrollFormula f : formulas) m.put(f.getCode(), f.getExpression());
         return com.daf360.payroll.engine.formula.AssemblyFormulas.custom(m);
     }
+
+    /**
+     * Réglages du ticket restaurant (table payroll_tr_settings, 0 ou 1 ligne), chargés avec le jeu pour que le
+     * simulateur les voie quel que soit l'appelant. Écriture : PayrollTrSettingsService.
+     */
+    @OneToMany(fetch = FetchType.EAGER)
+    @JoinColumn(name = "parameter_set_id", referencedColumnName = "id", insertable = false, updatable = false)
+    private java.util.Set<PayrollTrSettings> trSettingsRows = new java.util.HashSet<>();
+
+    /** Réglages TR enregistrés, ou null (= défauts du moteur). */
+    public PayrollTrSettings trSettings() {
+        return trSettingsRows == null || trSettingsRows.isEmpty() ? null : trSettingsRows.iterator().next();
+    }
+
+    /** code → expression des formules TR personnalisées. */
+    public java.util.Map<String, String> customTrFormulas() {
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        if (formulas != null) for (PayrollFormula f : formulas) m.put(f.getCode(), f.getExpression());
+        return com.daf360.payroll.engine.formula.TrFormulas.custom(m);
+    }
 }
