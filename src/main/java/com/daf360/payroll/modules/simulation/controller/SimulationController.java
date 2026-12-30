@@ -104,15 +104,19 @@ public class SimulationController {
     @GetMapping("/individual")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.VIEW_INDIVIDUAL + "','" + PermissionCatalog.VIEW_AGGREGATE + "')")
     public SimulationPageDto listIndividual(@RequestParam Long paysId,
-                                            @RequestParam(required = false) String contractType,
+                                            // contractType : multi-sélection, paramètres répétés
+                                            // (contractType=CDI&contractType=CDD), lus sur `request`.
                                             @RequestParam(required = false) String mode,
                                             @RequestParam(required = false) String subject,
                                             @RequestParam(required = false) String search,
                                             @RequestParam(defaultValue = "false") boolean partialOnly,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size,
-                                            @RequestParam(required = false) String sort) {
-        return historyService.list(paysId, contractType, mode, subject, search, partialOnly, page, size, sort);
+                                            @RequestParam(required = false) String sort,
+                                            jakarta.servlet.http.HttpServletRequest request) {
+        String[] contractTypes = request.getParameterValues("contractType");
+        return historyService.list(paysId, contractTypes == null ? List.of() : List.of(contractTypes),
+                mode, subject, search, partialOnly, page, size, sort);
     }
 
     /** « Activité » de la fiche : création, versions modifiées, exports. */

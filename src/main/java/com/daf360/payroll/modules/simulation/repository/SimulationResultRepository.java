@@ -26,12 +26,14 @@ public interface SimulationResultRepository extends JpaRepository<SimulationResu
      * Filtre commun de la liste `/payroll/simulator` : simulations INDIVIDUELLES d'un pays
      * (les lignes de cohorte partagent la table et n'y ont pas leur place). Chaque critère
      * optionnel est neutre quand il vaut null. `q` est déjà en minuscules et entouré de `%`.
+     * Contrat : multi-sélection — `allContractTypes` = aucun coché (la liste porte alors une
+     * valeur neutre, jamais vide dans `IN`).
      */
     String INDIVIDUAL_FILTER = """
             r.paysId = :paysId
             and r.simulationType = 'INDIVIDUAL'
             and r.saved = true
-            and (:contractType is null or r.contractType = :contractType)
+            and (:allContractTypes = true or r.contractType in :contractTypes)
             and (:mode is null or r.mode = :mode)
             and (:partialOnly = false or r.convergenceOk = false)
             and (:subject is null
@@ -48,7 +50,8 @@ public interface SimulationResultRepository extends JpaRepository<SimulationResu
     @Query(value = "select r from SimulationResult r where " + INDIVIDUAL_FILTER,
            countQuery = "select count(r) from SimulationResult r where " + INDIVIDUAL_FILTER)
     Page<SimulationResult> searchIndividual(@Param("paysId") Long paysId,
-                                            @Param("contractType") String contractType,
+                                            @Param("allContractTypes") boolean allContractTypes,
+                                            @Param("contractTypes") List<String> contractTypes,
                                             @Param("mode") String mode,
                                             @Param("subject") String subject,
                                             @Param("q") String q,
@@ -84,7 +87,8 @@ public interface SimulationResultRepository extends JpaRepository<SimulationResu
          + "avg(case when r.simulatedAt >= :prevMonthStart and r.simulatedAt < :monthStart then r.costNetRatio end) as prevMonthAvgRatio "
          + "from SimulationResult r where " + INDIVIDUAL_FILTER)
     IndividualSummary summarizeIndividual(@Param("paysId") Long paysId,
-                                          @Param("contractType") String contractType,
+                                          @Param("allContractTypes") boolean allContractTypes,
+                                          @Param("contractTypes") List<String> contractTypes,
                                           @Param("mode") String mode,
                                           @Param("subject") String subject,
                                           @Param("q") String q,

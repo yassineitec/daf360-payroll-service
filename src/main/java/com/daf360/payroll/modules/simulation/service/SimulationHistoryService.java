@@ -69,10 +69,16 @@ public class SimulationHistoryService {
         this.individualService = individualService;
     }
 
-    public SimulationPageDto list(Long paysId, String contractType, String mode, String subject,
+    /** `contractTypes` : multi-sélection (vide = tous les contrats). */
+    public SimulationPageDto list(Long paysId, java.util.Collection<String> contractTypes, String mode, String subject,
                                   String search, boolean partialOnly, int page, int size, String sort) {
         String q = blankToNull(search) == null ? null : "%" + search.trim().toLowerCase() + "%";
-        String ct = blankToNull(contractType);
+        List<String> ct = contractTypes == null ? List.of() : contractTypes.stream()
+                .map(SimulationHistoryService::blankToNull).filter(java.util.Objects::nonNull).map(String::trim)
+                .distinct().toList();
+        boolean allCt = ct.isEmpty();
+        // Liste jamais vide dans `IN (...)` : valeur neutre quand aucun contrat n'est coché.
+        List<String> ctIn = allCt ? List.of("") : ct;
         String md = blankToNull(mode);
         String sj = blankToNull(subject);
         int pageSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
@@ -83,9 +89,9 @@ public class SimulationHistoryService {
         OffsetDateTime prevMonthStart = monthStart.minusMonths(1);
 
         Page<SimulationResult> result = resultRepo.searchIndividual(
-                paysId, ct, md, sj, q, partialOnly, PageRequest.of(Math.max(0, page), pageSize, toSort(sort)));
+                paysId, allCt, ctIn, md, sj, q, partialOnly, PageRequest.of(Math.max(0, page), pageSize, toSort(sort)));
         IndividualSummary s = resultRepo.summarizeIndividual(
-                paysId, ct, md, sj, q, partialOnly, monthStart, prevMonthStart);
+                paysId, allCt, ctIn, md, sj, q, partialOnly, monthStart, prevMonthStart);
 
         Map<Long, String> names = namesOf(result.getContent());
         List<SimulationListItemDto> content = result.getContent().stream()
