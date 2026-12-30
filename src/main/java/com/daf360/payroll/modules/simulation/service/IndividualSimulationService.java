@@ -75,6 +75,12 @@ public class IndividualSimulationService {
 
     @Transactional
     public SimulationResultDto simulate(SimulationRequest req, Long simulatedBy) {
+        return simulate(req, simulatedBy, false);
+    }
+
+    /** `draft` : brouillon du simulateur, hors historique jusqu'à « Enregistrer » (V36). */
+    @Transactional
+    public SimulationResultDto simulate(SimulationRequest req, Long simulatedBy, boolean draft) {
         Computation c = compute(req);
         PayrollSimulatorService.PayrollResult result = c.result();
         ParameterSet ps = c.parameterSet();
@@ -88,7 +94,19 @@ public class IndividualSimulationService {
         String grade = c.grade();
         String discipline = c.discipline();
         return persist(req, simulatedBy, result, ps, benefits, fx, mode, contractType,
-                currencyConverted, rawInputNet, rawInputGross, grade, discipline);
+                currencyConverted, rawInputNet, rawInputGross, grade, discipline, draft, true);
+    }
+
+    /**
+     * Aperçu de la calculatrice (pop-up « Nouvelle simulation ») : même calcul et même fiche que
+     * {@link #simulate}, RIEN n'est écrit (id null). « Enregistrer » rappelle ensuite simulate.
+     */
+    @Transactional(readOnly = true)
+    public SimulationResultDto preview(SimulationRequest req, Long simulatedBy) {
+        Computation c = compute(req);
+        return persist(req, simulatedBy, c.result(), c.parameterSet(), c.benefits(), c.fx(), c.mode(),
+                c.contractType(), c.currencyConverted(), c.rawInputNet(), c.rawInputGross(),
+                c.grade(), c.discipline(), true, false);
     }
 
     /** The whole calculation of {@link #simulate}, nothing written. */
@@ -206,7 +224,8 @@ public class IndividualSimulationService {
                                         List<BenefitCatalogue> benefits, FxSnapshotService.FxSnapshot fx,
                                         SimulationMode mode, String contractType, boolean currencyConverted,
                                         java.math.BigDecimal rawInputNet, java.math.BigDecimal rawInputGross,
-                                        String grade, String discipline) {
+                                        String grade, String discipline, boolean draft,
+                                        boolean write) {
         // S1 — net versé: the user's target in NET_TO_BRUT, the computed net in BRUT_TO_NET.
         // In dinars it is the payslip's « net à payer »: brought to the dinar by the ARRONDI line.
         // Net → gross typed in the working currency: that target is the contract net the payslip pays.
@@ -265,13 +284,14 @@ public class IndividualSimulationService {
         entity.setGrade(grade);
         entity.setDiscipline(discipline);
         entity.setSimulatedBy(simulatedBy);
+        entity.setSaved(!draft);
 
-        entity = resultRepo.save(entity);
+        if (write) entity = resultRepo.save(entity);
         return toDto(entity);
     }
 
     public List<SimulationResultDto> history(Long paysId) {
-        return resultRepo.findByPaysIdOrderBySimulatedAtDesc(paysId).stream()
+        return resultRepo.findByPaysIdAndSavedTrueOrderBySimulatedAtDesc(paysId).stream()
                 .map(this::toDto)
                 .toList();
     }
@@ -325,6 +345,7 @@ public class IndividualSimulationService {
                 e.getCohortId(),
                 e.getCandidateLabel(), e.getPoste(), e.getGrade(), e.getDiscipline(),
                 e.getMode(),
-                e.getSimulatedAt());
+                e.getSimulatedAt(),
+                !Boolean.FALSE.equals(e.getSaved()));
     }
 }

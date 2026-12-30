@@ -23,7 +23,7 @@ public interface AuditTrailRepository extends JpaRepository<AuditTrail, Long> {
     @Query(value = """
             SELECT * FROM dbo.audit_trail
             WHERE TRY_CAST(JSON_VALUE(COALESCE(new_value, old_value), '$.pays_id') AS BIGINT) = :paysId
-            ORDER BY changed_at DESC
+            ORDER BY changed_at DESC, id DESC
             """, nativeQuery = true)
     List<AuditTrail> findByPaysId(@Param("paysId") Long paysId, Pageable pageable);
 }

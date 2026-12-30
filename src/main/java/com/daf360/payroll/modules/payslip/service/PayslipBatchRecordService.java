@@ -48,6 +48,9 @@ public class PayslipBatchRecordService {
     /** Lots renvoyés par la liste (en cours + remplacés), du plus récent au plus ancien. */
     static final int LIST_MAX = 500;
     private static final String DUPLICATE = "DUPLICATE";
+    private static final String SUCCESS = "SUCCESS";
+    /** {@code SaveBatchRequest.mode} de « Compléter ». */
+    static final String APPEND = "APPEND";
 
     private final PayslipBatchRepository batches;
     private final PayslipLineRepository lines;
@@ -86,12 +89,17 @@ public class PayslipBatchRecordService {
 
         Long userId = userContext.currentUserId();
         OffsetDateTime createdAt = req.processedAt() != null ? req.processedAt() : OffsetDateTime.now();
+        Optional<PayslipBatch> current = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
+                req.paysId(), req.periodYear(), req.periodMonth());
+        // « Compléter » : le lot enregistré = fiches du lot en cours + nouvelles fiches. Il
+        // remplace le lot en cours comme « Changer » : l'ancien reste restaurable.
+        if (APPEND.equals(req.mode()) && current.isPresent() && !createdAt.isBefore(current.get().getCreatedAt())) {
+            req = merged(req, current.get());
+        }
         long id = batches.nextId();
         PayslipBatch b = new PayslipBatch();
         fill(b, id, req, ref, createdAt, userId);
         List<PayslipLine> rows = toLines(req.result().details(), id);
-        Optional<PayslipBatch> current = batches.findByPaysIdAndPeriodYearAndPeriodMonth(
-                req.paysId(), req.periodYear(), req.periodMonth());
 
         if (current.isPresent() && createdAt.isBefore(current.get().getCreatedAt())) {
             // Plus ancien que le lot en cours : gardé remplacé d'emblée, le lot en cours ne bouge pas.
@@ -260,6 +268,45 @@ public class PayslipBatchRecordService {
         b.setNetTotal(total(r.details(), PageResult::netPay));
         b.setCreatedBy(userId);
         b.setCreatedAt(createdAt);
+    }
+
+    /**
+     * « Compléter » : les fiches du lot en cours puis celles du nouveau fichier, numérotées à la
+     * suite. Une fiche du lot en cours dont le matricule a une fiche déposée dans le nouveau
+     * fichier est retirée (SharePoint l'a remplacée). Compteurs et nom de fichier recalculés.
+     */
+    private SaveBatchRequest merged(SaveBatchRequest req, PayslipBatch current) {
+        List<PageResult> added = req.result().details();
+        Set<String> refiled = added.stream()
+                .filter(p -> SUCCESS.equals(p.status()))
+                .map(p -> matriculeKey(p.matricule()))
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<PageResult> all = new ArrayList<>();
+        for (PayslipLine l : lines.findByBatchIdInOrderByBatchIdAscPageNumberAsc(List.of(current.getId()))) {
+            String key = matriculeKey(l.getMatricule());
+            if (key != null && refiled.contains(key)) continue;
+            all.add(new PageResult(all.size() + 1, l.getMatricule(), l.getReadBy(), l.getEmployeeFullName(),
+                    l.getStatus(), l.getSharePointUrl(), l.getErrorMessage(),
+                    l.getGrossSalary(), l.getTotalContributions(), l.getNetPay()));
+        }
+        for (PageResult p : added) {
+            all.add(new PageResult(all.size() + 1, p.matricule(), p.readBy(), p.employeeFullName(), p.status(),
+                    p.sharePointUrl(), p.errorMessage(), p.grossSalary(), p.totalContributions(), p.netPay()));
+        }
+        BatchResult result = new BatchResult(all.size(), count(all, SUCCESS), count(all, "ERROR"),
+                count(all, "UNIDENTIFIED"), count(all, DUPLICATE), count(all, "TO_VERIFY"), all);
+        String fileName = cut(current.getFileName() + " + " + req.fileName().trim(), 255);
+        return new SaveBatchRequest(req.paysId(), req.periodYear(), req.periodMonth(), fileName,
+                req.activityRef(), req.processedAt(), result, req.mode());
+    }
+
+    private static int count(List<PageResult> details, String status) {
+        return (int) details.stream().filter(p -> status.equals(p.status())).count();
+    }
+
+    private static String matriculeKey(String matricule) {
+        return matricule == null || matricule.isBlank() ? null : matricule.trim().toUpperCase(Locale.ROOT);
     }
 
     private static List<PayslipLine> toLines(List<PageResult> details, long batchId) {

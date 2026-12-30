@@ -86,6 +86,8 @@ public class PayrollAdminController {
         + PermissionCatalog.SUPER_ADMIN + "')")
     public List<AuditEntryDto> audit(@RequestParam Long paysId,
                                      @RequestParam(defaultValue = "200") int limit,
+                                     // true = journal ENTIER (l'écran Admin › Journal filtre et compte côté navigateur).
+                                     @RequestParam(defaultValue = "false") boolean all,
                                      Authentication auth) {
         Set<String> codes = auth == null ? Set.of()
                 : auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
@@ -97,6 +99,6 @@ public class PayrollAdminController {
         // GENERIC exposes raw field-level changes across every in-scope table -- gated to
         // super admin only for v1, a broader privilege than the two narrower existing sources.
         boolean withGeneric = superAdmin;
-        return service.audit(paysId, limit, withConfig, withAdvances, withGeneric);
+        return service.audit(paysId, limit, all, withConfig, withAdvances, withGeneric);
     }
 }

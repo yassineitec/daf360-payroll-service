@@ -11,4 +11,7 @@ public interface EmployeePayrollConfigHistoryRepository extends JpaRepository<Em
 
     /** The country's latest changes, newest first — the admin change log. */
     List<EmployeePayrollConfigHistory> findByPaysIdOrderByChangedAtDesc(Long paysId, Pageable page);
+
+    /** Même liste, départagée par id : lecture par lots stable (journal entier d'Admin › Journal). */
+    List<EmployeePayrollConfigHistory> findByPaysIdOrderByChangedAtDescIdDesc(Long paysId, Pageable page);
 }

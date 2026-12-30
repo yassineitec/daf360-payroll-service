@@ -25,19 +25,25 @@ class PayrollAdminControllerTest {
 
     @Test
     void audit_employeeConfigReader_getsOnlyConfigChanges() {
-        new PayrollAdminController(service).audit(179L, 100, caller(PermissionCatalog.VIEW_EMPLOYEE_CONFIG));
-        verify(service).audit(179L, 100, true, false, false);
+        new PayrollAdminController(service).audit(179L, 100, false, caller(PermissionCatalog.VIEW_EMPLOYEE_CONFIG));
+        verify(service).audit(179L, 100, false, true, false, false);
     }
 
     @Test
     void audit_advancesManager_getsOnlyAdvanceChanges() {
-        new PayrollAdminController(service).audit(179L, 100, caller(PermissionCatalog.MANAGE_SALARY_ADVANCES));
-        verify(service).audit(179L, 100, false, true, false);
+        new PayrollAdminController(service).audit(179L, 100, false, caller(PermissionCatalog.MANAGE_SALARY_ADVANCES));
+        verify(service).audit(179L, 100, false, false, true, false);
     }
 
     @Test
     void audit_superAdmin_getsAllSources() {
-        new PayrollAdminController(service).audit(179L, 100, caller(PermissionCatalog.SUPER_ADMIN));
-        verify(service).audit(179L, 100, true, true, true);
+        new PayrollAdminController(service).audit(179L, 100, false, caller(PermissionCatalog.SUPER_ADMIN));
+        verify(service).audit(179L, 100, false, true, true, true);
+    }
+
+    @Test
+    void audit_all_asksTheWholeLog() {
+        new PayrollAdminController(service).audit(179L, 100, true, caller(PermissionCatalog.SUPER_ADMIN));
+        verify(service).audit(179L, 100, true, true, true, true);
     }
 }

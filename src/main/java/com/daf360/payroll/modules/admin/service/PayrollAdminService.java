@@ -196,21 +196,39 @@ public class PayrollAdminService {
      * refused a country outside the caller's scope.
      */
     public List<AuditEntryDto> audit(Long paysId, int limit, boolean withConfig, boolean withAdvances, boolean withGeneric) {
+        return audit(paysId, limit, false, withConfig, withAdvances, withGeneric);
+    }
+
+    /**
+     * {@code all = true} : le journal ENTIER du pays (chaque source lue par lots de
+     * {@link #ALL_BATCH}, jusqu'à {@link #ALL_MAX_PER_SOURCE} lignes par source), pour l'écran
+     * Admin › Journal qui cherche, filtre, regroupe et compte côté navigateur — avec les
+     * seules {@code limit} dernières entrées, tout ce qui était plus ancien lui échappait.
+     */
+    public List<AuditEntryDto> audit(Long paysId, int limit, boolean all,
+                                     boolean withConfig, boolean withAdvances, boolean withGeneric) {
         int size = Math.max(1, Math.min(limit, MAX_LIMIT));
         PageRequest page = PageRequest.of(0, size);
 
         List<EmployeePayrollConfigHistory> configs = withConfig
-                ? safeList(SOURCE_EMPLOYEE_CONFIG, () -> configHistoryRepo.findByPaysIdOrderByChangedAtDesc(paysId, page))
+                ? safeList(SOURCE_EMPLOYEE_CONFIG, () -> all
+                        ? readAll(SOURCE_EMPLOYEE_CONFIG, p -> configHistoryRepo.findByPaysIdOrderByChangedAtDescIdDesc(paysId, p))
+                        : configHistoryRepo.findByPaysIdOrderByChangedAtDesc(paysId, page))
                 : List.of();
         List<SalaryAdvanceHistory> advances = withAdvances
-                ? safeList(SOURCE_SALARY_ADVANCE, () -> advanceHistoryRepo.findLatestByPaysId(paysId, page))
+                ? safeList(SOURCE_SALARY_ADVANCE, () -> all
+                        ? readAll(SOURCE_SALARY_ADVANCE, p -> advanceHistoryRepo.findLatestByPaysId(paysId, p))
+                        : advanceHistoryRepo.findLatestByPaysId(paysId, page))
                 : List.of();
         List<AuditTrail> generic = withGeneric
-                ? safeList(SOURCE_GENERIC, () -> auditTrailRepo.findByPaysId(paysId, page))
+                ? safeList(SOURCE_GENERIC, () -> all
+                        ? readAll(SOURCE_GENERIC, p -> auditTrailRepo.findByPaysId(paysId, p))
+                        : auditTrailRepo.findByPaysId(paysId, page))
                 : List.of();
 
-        Map<Long, SalaryAdvance> advanceById = advanceRepo
-                .findAllById(advances.stream().map(SalaryAdvanceHistory::getSalaryAdvanceId).collect(Collectors.toSet()))
+        Map<Long, SalaryAdvance> advanceById = findAllByIdChunked(
+                advances.stream().map(SalaryAdvanceHistory::getSalaryAdvanceId).filter(Objects::nonNull).distinct().toList(),
+                advanceRepo::findAllById)
                 .stream().collect(Collectors.toMap(SalaryAdvance::getId, Function.identity()));
 
         Set<Long> userIds = new HashSet<>();
@@ -259,7 +277,25 @@ public class PayrollAdminService {
                     g.getOldValue(), g.getNewValue()));
         }
         out.sort(Comparator.comparing(AuditEntryDto::at, Comparator.nullsLast(Comparator.reverseOrder())));
+        if (all) return out;
         return out.size() > size ? out.subList(0, size) : out;
+    }
+
+    /** Taille des lots de lecture du journal entier. */
+    static final int ALL_BATCH = 1000;
+    /** Garde-fou du journal entier, par source — au-delà, un avertissement est journalisé. */
+    static final int ALL_MAX_PER_SOURCE = 50_000;
+
+    /** Toutes les lignes d'une source, lot après lot, jusqu'à un lot incomplet. */
+    private static <T> List<T> readAll(String source, Function<PageRequest, List<T>> pageQuery) {
+        List<T> rows = new ArrayList<>();
+        for (int p = 0; rows.size() < ALL_MAX_PER_SOURCE; p++) {
+            List<T> batch = pageQuery.apply(PageRequest.of(p, ALL_BATCH));
+            rows.addAll(batch);
+            if (batch.size() < ALL_BATCH) return rows;
+        }
+        log.warn("Audit source {} truncated at {} rows", source, ALL_MAX_PER_SOURCE);
+        return rows;
     }
 
     /**
@@ -310,8 +346,18 @@ public class PayrollAdminService {
     private Map<Long, String> names(Collection<Long> ids) {
         List<Long> wanted = ids.stream().filter(Objects::nonNull).distinct().toList();
         if (wanted.isEmpty()) return Map.of();
-        return usersRefRepo.findAllById(wanted).stream()
+        return findAllByIdChunked(wanted, usersRefRepo::findAllById).stream()
                 .collect(Collectors.toMap(UsersRef::getId, UsersRef::getFullName, (a, b) -> a));
+    }
+
+    /** {@code findAllById} par lots de {@link #ALL_BATCH} : SQL Server refuse plus de ~2 100
+     *  paramètres dans un {@code IN}, ce que le journal entier peut dépasser. */
+    private static <T> List<T> findAllByIdChunked(List<Long> ids, Function<List<Long>, List<T>> finder) {
+        List<T> out = new ArrayList<>();
+        for (int from = 0; from < ids.size(); from += ALL_BATCH) {
+            out.addAll(finder.apply(ids.subList(from, Math.min(ids.size(), from + ALL_BATCH))));
+        }
+        return out;
     }
 
     private static PayrollCountryDto toDto(PayrollCountry c, PaysRef p) {

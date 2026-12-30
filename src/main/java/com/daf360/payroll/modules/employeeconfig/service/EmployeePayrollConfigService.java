@@ -176,13 +176,11 @@ public class EmployeePayrollConfigService {
                                                  CalculationFormValues form) {
         EngineInputs in = engineInputs(profileUserId, "brut", form);
         BigDecimal net = in.toWorking(netSalary, inputCurrency);
-        // Full year: the historical call (unchanged); a hire of this year: its months paid only.
-        PayrollSimulatorService.PayrollResult result = in.taxMonths() >= 12
-                ? simulatorService.computeFromNet(net, in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
-                : simulatorService.computeFromNet(net, in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
-                        in.taxMonths());
+        // Net saisi retrouvé exactement (voir popupOptions) ; période fiscale = mois payés cette année.
+        PayrollSimulatorService.PayrollResult result = simulatorService.computeFromNet(
+                net, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
+                popupOptions(in));
 
         // The gross to type in (base): without the fixed primes and meal voucher the engine adds itself.
         BigDecimal gross = in.isConverted(inputCurrency)
@@ -558,15 +556,25 @@ public class EmployeePayrollConfigService {
      *  (default rules; tax period = months paid this year from the RH hire date, see
      *  {@link #taxMonthsFor}), same engine as the Simulateur screen. */
     private PayrollSimulatorService.PayrollResult simulateFromGross(EngineInputs in, BigDecimal grossInWorkingCurrency) {
-        // Full year: the historical call (unchanged); a hire of this year: its months paid only.
-        return in.taxMonths() >= 12
-                ? simulatorService.computeFromGross(
-                        grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount())
-                : simulatorService.computeFromGross(
-                        grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
-                        in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
-                        in.taxMonths());
+        return simulatorService.computeFromGross(
+                grossInWorkingCurrency, in.ps(), in.rates(), in.benefits(), in.rubriques(),
+                in.cfg().contractType(), WORKING_DAYS, in.cfg().isMarried(), in.cfg().childrenCount(),
+                popupOptions(in));
+    }
+
+    /**
+     * Options du calcul de la configuration de paie (pop-up et enregistrement) : période fiscale du
+     * collaborateur (mois payés cette année, 12 = année pleine) et grossissement EXACT des tickets
+     * restaurant. La règle Sage par défaut (NET_CONTRACTUEL) s'arrête « juste sous le net, à moins
+     * d'un dinar » : un net saisi de 1250 redonnait 1249,25. En EXACT, les tickets ne changent pas
+     * le net en espèces et le solveur vise le net au centime : le net saisi est celui obtenu, dans
+     * les deux sens (net → base, base → net). Sans ticket restaurant, rien ne change. Le
+     * simulateur, les cohortes et la paie gardent la règle du jeu de paramètres.
+     */
+    private static PayrollSimulatorService.TaxOptions popupOptions(EngineInputs in) {
+        Integer months = in.taxMonths() >= 12 ? 12 : in.taxMonths();
+        return new PayrollSimulatorService.TaxOptions(months, null, null,
+                PayrollSimulatorService.GrossUpMethod.EXACT);
     }
 
     /**

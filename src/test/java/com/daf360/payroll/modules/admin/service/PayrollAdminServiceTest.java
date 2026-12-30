@@ -243,7 +243,6 @@ class PayrollAdminServiceTest {
         when(advanceHistoryRepo.findLatestByPaysId(eq(179L), any()))
                 .thenThrow(new org.springframework.dao.InvalidDataAccessResourceUsageException(
                         "Invalid object name 'salary_advance_history'."));
-        when(advanceRepo.findAllById(anyIterable())).thenReturn(List.of());
         when(usersRefRepo.findAllById(anyIterable())).thenReturn(List.of(user(1L, "Admin Paie"), user(7L, "Salma")));
 
         List<AuditEntryDto> log = service.audit(179L, 50, true, true, false);

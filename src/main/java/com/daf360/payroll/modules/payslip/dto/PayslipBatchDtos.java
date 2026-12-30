@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
@@ -52,7 +53,10 @@ public final class PayslipBatchDtos {
             @NotBlank @Size(max = 255) String fileName,
             @Size(max = 64) String activityRef,
             OffsetDateTime processedAt,
-            @NotNull @Valid BatchResult result) {}
+            @NotNull @Valid BatchResult result,
+            /** REPLACE (défaut) : le lot devient le lot du mois. APPEND (« Compléter ») : ses fiches
+             *  s'ajoutent à celles du lot en cours du mois (même matricule : la nouvelle gagne). */
+            @Pattern(regexp = "REPLACE|APPEND") String mode) {}
 
     /** Un lot tel que la liste et le rapport l'affichent. */
     public record BatchDto(

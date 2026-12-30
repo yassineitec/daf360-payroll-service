@@ -83,9 +83,12 @@ public class SimulationController {
     @PostMapping("/individual")
     @PreAuthorize("hasAnyAuthority('" + PermissionCatalog.RUN_SIMULATION + "','APPROVE_HIRING_COST')")
     public ResponseEntity<SimulationResultDto> runIndividual(@RequestBody @Valid SimulationRequest req,
-                                                             @RequestParam(required = false) Long sourceSimulationId) {
+                                                             @RequestParam(required = false) Long sourceSimulationId,
+                                                             @RequestParam(defaultValue = "false") boolean draft) {
         Long userId = userContext.currentUserId();
-        SimulationResultDto result = individualService.simulate(req, userId);
+        // `draft=true` (simulateur) : hors historique jusqu'à « Enregistrer » ; les autres
+        // appelants (RH, coût d'embauche) gardent l'enregistrement immédiat.
+        SimulationResultDto result = individualService.simulate(req, userId, draft);
         // « Modifier la simulation » : la nouvelle version garde le lien vers celle d'origine.
         if (activityService != null && sourceSimulationId != null) {
             historyService.findInScope(sourceSimulationId);
@@ -118,6 +121,28 @@ public class SimulationController {
     public List<com.daf360.payroll.modules.simulation.service.SimulationActivityService.Entry> activity(@PathVariable Long id) {
         historyService.findInScope(id);
         return activityService != null ? activityService.activity(id) : List.of();
+    }
+
+    /** Calculatrice (pop-up) : le calcul complet, sans rien enregistrer. */
+    @PostMapping("/individual/preview")
+    @PreAuthorize("hasAuthority('" + PermissionCatalog.RUN_SIMULATION + "')")
+    public SimulationResultDto previewIndividual(@RequestBody @Valid SimulationRequest req) {
+        return individualService.preview(req, userContext.currentUserId());
+    }
+
+    /** « Enregistrer » : le brouillon du simulateur entre dans l'historique. */
+    @PostMapping("/{id:\\d+}/save")
+    @PreAuthorize("hasAuthority('" + PermissionCatalog.RUN_SIMULATION + "')")
+    public SimulationResultDto save(@PathVariable Long id) {
+        return historyService.save(id);
+    }
+
+    /** « Ne pas enregistrer » : le brouillon est supprimé (refusé sur une simulation enregistrée). */
+    @DeleteMapping("/{id:\\d+}")
+    @PreAuthorize("hasAuthority('" + PermissionCatalog.RUN_SIMULATION + "')")
+    public ResponseEntity<Void> discardDraft(@PathVariable Long id) {
+        historyService.discardDraft(id);
+        return ResponseEntity.noContent().build();
     }
 
     /** Fiche `/payroll/simulator/:id` — rechargeable et partageable par son URL. */

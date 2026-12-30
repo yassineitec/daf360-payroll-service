@@ -73,7 +73,7 @@ public class SimulationActivityService {
         out.add(new Entry("C-" + s.id(), "CREATION", s.source() != null ? "CREATED_FROM_EDIT" : "CREATED", s.at(),
                 s.by(), null, s.source() != null ? "#" + s.source() : null, null, created));
 
-        for (Sim child : jdbc.query("SELECT " + COLS + " FROM simulation_results WHERE source_simulation_id = ? ORDER BY simulated_at",
+        for (Sim child : jdbc.query("SELECT " + COLS + " FROM simulation_results WHERE source_simulation_id = ? AND is_saved = 1 ORDER BY simulated_at",
                 (rs, i) -> sim(rs), id)) {
             List<Change> diff = new ArrayList<>();
             child.facts().forEach((k, v) -> {

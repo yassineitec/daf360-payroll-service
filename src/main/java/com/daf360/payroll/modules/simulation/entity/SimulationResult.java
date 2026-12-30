@@ -128,6 +128,13 @@ public class SimulationResult {
     @Column(name = "source_simulation_id")
     private Long sourceSimulationId;
 
+    /**
+     * Visible dans l'historique (V36). Faux = brouillon du simulateur, en attente de
+     * « Enregistrer » / « Ne pas enregistrer » ; les lignes antérieures valent vrai.
+     */
+    @Column(name = "is_saved", nullable = false)
+    private Boolean saved = true;
+
     @Column(name = "simulated_by", nullable = false)
     private Long simulatedBy;
 

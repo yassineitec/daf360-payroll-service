@@ -15,6 +15,9 @@ public interface SimulationResultRepository extends JpaRepository<SimulationResu
 
     List<SimulationResult> findByPaysIdOrderBySimulatedAtDesc(Long paysId);
 
+    /** Historique : brouillons du simulateur exclus (V36). */
+    List<SimulationResult> findByPaysIdAndSavedTrueOrderBySimulatedAtDesc(Long paysId);
+
     List<SimulationResult> findByPaysIdAndSimulationTypeOrderBySimulatedAtDesc(Long paysId, String type);
 
     List<SimulationResult> findByCohortId(Long cohortId);
@@ -27,6 +30,7 @@ public interface SimulationResultRepository extends JpaRepository<SimulationResu
     String INDIVIDUAL_FILTER = """
             r.paysId = :paysId
             and r.simulationType = 'INDIVIDUAL'
+            and r.saved = true
             and (:contractType is null or r.contractType = :contractType)
             and (:mode is null or r.mode = :mode)
             and (:partialOnly = false or r.convergenceOk = false)

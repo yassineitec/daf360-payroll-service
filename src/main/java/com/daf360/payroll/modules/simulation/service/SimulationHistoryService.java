@@ -115,6 +115,37 @@ public class SimulationHistoryService {
         return individualService.toDto(r);
     }
 
+    /** « Enregistrer » sur la fiche d'un brouillon du simulateur : il entre dans l'historique. */
+    @Transactional
+    public SimulationResultDto save(Long id) {
+        SimulationResult r = findInScope(id);
+        if (!Boolean.TRUE.equals(r.getSaved())) {
+            r.setSaved(true);
+            r = resultRepo.save(r);
+        }
+        return individualService.toDto(r);
+    }
+
+    /**
+     * « Ne pas enregistrer » : le brouillon est supprimé, avec ses lignes d'activité. Une
+     * simulation déjà enregistrée n'est jamais supprimée par ce chemin.
+     */
+    @Transactional
+    public void discardDraft(Long id) {
+        SimulationResult r = findInScope(id);
+        if (Boolean.TRUE.equals(r.getSaved())) {
+            throw new IllegalStateException("Simulation déjà enregistrée : " + id);
+        }
+        if (activityJdbc != null) {
+            activityJdbc.update("DELETE FROM simulation_activity WHERE simulation_id = ?", id);
+            activityJdbc.update("UPDATE simulation_results SET source_simulation_id = NULL WHERE source_simulation_id = ?", id);
+        }
+        resultRepo.delete(r);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate activityJdbc;
+
     /** Même contrôle pour les exports, qui lisent une simulation par son id. */
     public SimulationResult findInScope(Long id) {
         SimulationResult r = resultRepo.findById(id)

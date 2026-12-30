@@ -55,5 +55,30 @@ public record SimulationResultDto(
         String discipline,
         // simulation direction (NET_TO_BRUT | BRUT_TO_NET)
         String mode,
-        OffsetDateTime simulatedAt
-) {}
+        OffsetDateTime simulatedAt,
+        // false = brouillon du simulateur, pas encore enregistré dans l'historique (V36)
+        Boolean saved
+) {
+    /** Sans `saved` : une simulation enregistrée (cohortes, tests). */
+    public SimulationResultDto(Long id, Long paysId, Long profileUserId, Long parameterSetId,
+                               String simulationType, String contractType,
+                               BigDecimal inputNet, String inputCurrency, BigDecimal inputAmountOriginal,
+                               BigDecimal netTaxable, BigDecimal taxableBase,
+                               BigDecimal gross, BigDecimal grossWithBenefits, BigDecimal loadedCost,
+                               BigDecimal loadedCostEur, BigDecimal loadedCostUsd, BigDecimal loadedCostChf,
+                               BigDecimal fxRateEur, BigDecimal fxRateUsd, BigDecimal fxRateChf,
+                               String localCurrency, BigDecimal costNetRatio,
+                               BigDecimal irppAmount, BigDecimal employeeCharges, BigDecimal employerCharges,
+                               String benefitsApplied, String rubriquesApplied,
+                               Integer iterationsUsed, Boolean convergenceOk, Long cohortId,
+                               String candidateLabel, String poste, String grade, String discipline,
+                               String mode, OffsetDateTime simulatedAt) {
+        this(id, paysId, profileUserId, parameterSetId, simulationType, contractType,
+                inputNet, inputCurrency, inputAmountOriginal, netTaxable, taxableBase,
+                gross, grossWithBenefits, loadedCost, loadedCostEur, loadedCostUsd, loadedCostChf,
+                fxRateEur, fxRateUsd, fxRateChf, localCurrency, costNetRatio,
+                irppAmount, employeeCharges, employerCharges, benefitsApplied, rubriquesApplied,
+                iterationsUsed, convergenceOk, cohortId, candidateLabel, poste, grade, discipline,
+                mode, simulatedAt, Boolean.TRUE);
+    }
+}
